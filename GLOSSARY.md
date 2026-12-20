@@ -25,11 +25,11 @@ The Cheat sheet for the current operating system or desktop environment (Windows
 _Avoid_: OS cheat sheet, global cheat sheet
 
 **Peek key**:
-The key you hold down to see the Cheat sheet of the current App.
+The key you hold down to see the Cheat sheet of the current App; if toggling is allowed, a short tap shows the Overlay until the key is tapped again.
 _Avoid_: hotkey, trigger key, activation key
 
 **System peek key**:
-The key you hold down to see the System cheat sheet.
+The key you hold down (or tap, if toggling is allowed) to see the System cheat sheet.
 _Avoid_: system hotkey
 
 **Highlight** (підсвітка):
@@ -37,5 +37,5 @@ A personal mark on a Shortcut saying "this one interests me right now", which ma
 _Avoid_: favourite, pin, star
 
 **Overlay**:
-The borderless, backgroundless text drawn on top of the screen while a Peek key is held.
+The borderless, backgroundless text drawn on top of the screen while a Peek key is held or toggled on.
 _Avoid_: popup, window, HUD
