@@ -9,7 +9,7 @@ The program you are currently working in, whose Cheat sheet the Overlay shows.
 _Avoid_: application window, program, tool
 
 **Shortcut** (сполучення):
-One key combination together with a description of the action it triggers in an App or in the OS.
+One key combination together with a short description of the action it triggers in an App or in the OS, and optionally a long description of one or two sentences.
 _Avoid_: hotkey, keybinding, key combo
 
 **Cheat sheet** (шпаргалка):
