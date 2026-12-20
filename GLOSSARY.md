@@ -1,0 +1,37 @@
+# Hotkey Overlay
+
+A text-only overlay that shows keyboard shortcuts for the app you are working in, visible only while a key is held. Terms are English; Ukrainian equivalents in parentheses.
+
+## Language
+
+**App** (застосунок):
+The program you are currently working in, whose Cheat sheet the Overlay shows.
+_Avoid_: application window, program, tool
+
+**Shortcut** (сполучення):
+One key combination together with a description of the action it triggers in an App or in the OS.
+_Avoid_: hotkey, keybinding, key combo
+
+**Cheat sheet** (шпаргалка):
+The set of Shortcuts for one App, kept in a hand-editable text file shared across operating systems.
+_Avoid_: keymap, profile, config
+
+**System cheat sheet** (системна шпаргалка):
+The Cheat sheet for the current operating system or desktop environment (Windows, KDE Plasma) rather than for an App.
+_Avoid_: OS cheat sheet, global cheat sheet
+
+**Peek key**:
+The key you hold down to see the Cheat sheet of the current App.
+_Avoid_: hotkey, trigger key, activation key
+
+**System peek key**:
+The key you hold down to see the System cheat sheet.
+_Avoid_: system hotkey
+
+**Highlight** (підсвітка):
+A personal mark on a Shortcut saying "this one interests me right now", which makes the Overlay emphasise it.
+_Avoid_: favourite, pin, star
+
+**Overlay**:
+The borderless, backgroundless text drawn on top of the screen while a Peek key is held.
+_Avoid_: popup, window, HUD
