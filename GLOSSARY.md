@@ -16,6 +16,10 @@ _Avoid_: hotkey, keybinding, key combo
 The set of Shortcuts for one App, kept in a hand-editable text file shared across operating systems.
 _Avoid_: keymap, profile, config
 
+**Section** (розділ):
+A named group of Shortcuts within a Cheat sheet; the Overlay lays Sections out as columns, in file order.
+_Avoid_: group, category
+
 **System cheat sheet** (системна шпаргалка):
 The Cheat sheet for the current operating system or desktop environment (Windows, KDE Plasma) rather than for an App.
 _Avoid_: OS cheat sheet, global cheat sheet
