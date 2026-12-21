@@ -1,0 +1,12 @@
+[package]
+name = "hotkey-overlay-core"
+description = "Platform-independent core of Hotkey Overlay: state machine and text rendering."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
+log.workspace = true
