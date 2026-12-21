@@ -83,7 +83,12 @@ fn init_log(verbose: bool) {
 
 #[cfg(target_os = "linux")]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    hotkey_overlay_platform_kde::run(hotkey_overlay_core::Core::new())
+    use hotkey_overlay_core::{Core, Event, Library};
+    let config_dir = hotkey_overlay_platform_kde::config_dir()?;
+    log::debug!("Reading cheat sheets from {}", config_dir.display());
+    let mut core = Core::new();
+    core.handle(Event::CheatSheetsLoaded(Library::load(&config_dir)));
+    hotkey_overlay_platform_kde::run(core)
 }
 
 #[cfg(target_os = "linux")]

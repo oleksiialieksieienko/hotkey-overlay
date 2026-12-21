@@ -1,15 +1,20 @@
 //! Platform-independent core of Hotkey Overlay.
 //!
 //! The core is a state machine. A platform backend feeds it [`Event`]s (Peek key
-//! pressed or released, the list of monitors, the active App) and carries out the [`Command`] it
+//! pressed or released, the list of monitors, the active App, the Cheat sheets
+//! read from files) and carries out the [`Command`] it
 //! returns: show a ready RGBA buffer on monitor M in rectangle R, or hide it.
 //! The core has no system dependencies, so all of its logic is tested without
 //! windows.
 
+mod cheat_sheet;
+mod library;
 mod render;
 
 use std::rc::Rc;
 
+pub use cheat_sheet::{CheatSheet, Keys, ParseError, System, parse};
+pub use library::{Library, LoadError};
 pub use render::{Image, Renderer};
 
 /// Text shown when no window is active.
@@ -71,6 +76,15 @@ pub struct ActiveWindow {
     pub geometry: WindowGeometry,
 }
 
+impl AppKeys {
+    /// The operating system these keys come from.
+    pub fn system(&self) -> System {
+        match self {
+            AppKeys::Kde { .. } => System::Kde,
+        }
+    }
+}
+
 impl ActiveWindow {
     /// The App id as the Overlay shows it: `desktop_file · resource_class · title` on KDE.
     pub fn app_id(&self) -> String {
@@ -104,6 +118,8 @@ pub enum Event {
     MonitorsChanged(Vec<Monitor>),
     /// The active window or its title changed; `None` when no window is active.
     AppChanged(Option<ActiveWindow>),
+    /// The Cheat sheets were read again, replacing the previous ones.
+    CheatSheetsLoaded(Library),
 }
 
 /// What the core wants on screen.
@@ -127,6 +143,9 @@ pub enum Command {
 /// The state machine.
 pub struct Core {
     renderer: Renderer,
+    window: Option<ActiveWindow>,
+    library: Library,
+    /// What the Overlay shows for `window` and `library`.
     text: String,
     monitors: Vec<Monitor>,
     visible: bool,
@@ -138,6 +157,8 @@ impl Core {
     pub fn new() -> Self {
         Self {
             renderer: Renderer::new(),
+            window: None,
+            library: Library::default(),
             text: NO_APP_TEXT.to_owned(),
             monitors: Vec::new(),
             visible: false,
@@ -176,12 +197,42 @@ impl Core {
             }
             Event::AppChanged(window) => {
                 log::debug!("Active window: {window:?}");
-                self.text = window.map_or_else(|| NO_APP_TEXT.to_owned(), |w| w.app_id());
-                self.rendered = None;
-                // Titles can change often; while hidden, render on the next press.
-                let frame = if self.visible { self.frame() } else { None };
-                self.redraw(frame)
+                self.window = window;
+                self.refresh_text()
             }
+            Event::CheatSheetsLoaded(library) => {
+                self.library = library;
+                self.refresh_text()
+            }
+        }
+    }
+
+    /// Recomputes the text; while shown, redraws it at once, otherwise on the next press.
+    fn refresh_text(&mut self) -> Option<Command> {
+        let text = self.text();
+        if text == self.text {
+            return None;
+        }
+        self.text = text;
+        self.rendered = None;
+        // Titles can change often; while hidden, render on the next press.
+        let frame = if self.visible { self.frame() } else { None };
+        self.redraw(frame)
+    }
+
+    /// The error line, if any, above the Cheat sheet of the active App, or above
+    /// its App id when no Cheat sheet fits.
+    fn text(&self) -> String {
+        let body = match &self.window {
+            None => NO_APP_TEXT.to_owned(),
+            Some(window) => match self.library.find(window) {
+                Some(sheet) => sheet_text(sheet, window.keys.system()),
+                None => window.app_id(),
+            },
+        };
+        match self.library.error_line() {
+            Some(error) => format!("{error}\n\n{body}"),
+            None => body,
         }
     }
 
@@ -227,6 +278,28 @@ impl Core {
             image,
         })
     }
+}
+
+/// A Cheat sheet as a plain list: each Section's name, then its Shortcuts as
+/// `keys — title`. Shortcuts without keys for `system` are left out, and so are
+/// Sections left empty.
+fn sheet_text(sheet: &CheatSheet, system: System) -> String {
+    let sections: Vec<String> = sheet
+        .sections
+        .iter()
+        .filter_map(|section| {
+            let lines: Vec<String> = section
+                .shortcuts
+                .iter()
+                .filter_map(|shortcut| {
+                    let keys = shortcut.keys.on(system)?;
+                    Some(format!("  {keys} — {}", shortcut.title.0))
+                })
+                .collect();
+            (!lines.is_empty()).then(|| format!("{}\n{}", section.name.0, lines.join("\n")))
+        })
+        .collect();
+    sections.join("\n\n")
 }
 
 impl Default for Core {
@@ -407,6 +480,147 @@ mod tests {
         core.handle(Event::AppChanged(None));
         let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(*frame.image, rendered("No active app"));
+    }
+
+    fn window(desktop_file: &str, resource_class: &str, title: &str) -> ActiveWindow {
+        let mut window = konsole(title);
+        window.keys = AppKeys::Kde {
+            desktop_file: desktop_file.into(),
+            resource_class: resource_class.into(),
+        };
+        window
+    }
+
+    const VS_CODE: &str = "format: 1
+name: Visual Studio Code
+match:
+  windows:
+    exe: [Code.exe]
+  kde:
+    desktop_file: [com.visualstudio.code]
+    resource_class: [Code]
+sections:
+  - name: General
+    shortcuts:
+      - keys: Ctrl+Shift+P
+        title: Command palette
+      - keys: {windows: Win+Alt+X}
+        title: Windows only
+  - name: Editing
+    shortcuts:
+      - keys: {windows: Shift+Alt+F, kde: Ctrl+Shift+I}
+        title: Format document
+";
+
+    const VS_CODE_TEXT: &str =
+        "General\n  Ctrl+Shift+P — Command palette\n\nEditing\n  Ctrl+Shift+I — Format document";
+
+    fn library(files: &[(&str, &str)]) -> Library {
+        Library::parse(
+            files
+                .iter()
+                .map(|(path, text)| (format!("cheat-sheets/{path}"), text.to_string())),
+        )
+    }
+
+    fn core_with(files: &[(&str, &str)], window: ActiveWindow) -> Core {
+        let mut core = core_with_monitor();
+        assert_eq!(core.handle(Event::CheatSheetsLoaded(library(files))), None);
+        core.handle(Event::AppChanged(Some(window)));
+        core
+    }
+
+    #[test]
+    fn press_shows_the_cheat_sheet_whose_desktop_file_matches() {
+        let mut core = core_with(
+            &[("code.yaml", VS_CODE)],
+            window("com.visualstudio.code", "", ""),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+    }
+
+    #[test]
+    fn the_resource_class_matches_ignoring_case() {
+        let mut core = core_with(&[("code.yaml", VS_CODE)], window("code-oss", "code", "x"));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+    }
+
+    #[test]
+    fn keys_of_another_system_do_not_match() {
+        let mut core = core_with(&[("code.yaml", VS_CODE)], window("Code.exe", "", "t"));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered("Code.exe · — · t"));
+    }
+
+    #[test]
+    fn without_a_cheat_sheet_the_app_id_is_shown() {
+        let mut core = core_with(&[("code.yaml", VS_CODE)], konsole("~ : bash"));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            *frame.image,
+            rendered("org.kde.konsole · org.kde.konsole · ~ : bash")
+        );
+    }
+
+    #[test]
+    fn a_cheat_sheet_with_title_needs_a_part_of_the_title() {
+        let gmail = "format: 1
+name: Gmail
+match:
+  kde:
+    desktop_file: [firefox]
+    title: [\" - gmail\"]
+sections:
+  - name: Mail
+    shortcuts:
+      - {keys: C, title: Compose}
+";
+        let mut core = core_with(
+            &[("gmail.yaml", gmail)],
+            window("firefox", "", "Inbox - Gmail"),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered("Mail\n  C — Compose"));
+        core.handle(Event::PeekReleased);
+        core.handle(Event::AppChanged(Some(window("firefox", "", "News"))));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered("firefox · — · News"));
+    }
+
+    #[test]
+    fn a_load_error_is_shown_above_the_cheat_sheet() {
+        let mut core = core_with(
+            &[("code.yaml", VS_CODE), ("bad.yaml", "format: 1\n")],
+            window("com.visualstudio.code", "", ""),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            *frame.image,
+            rendered(&format!(
+                "cheat-sheets/bad.yaml:1:1 — missing field `name`\n\n{VS_CODE_TEXT}"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_load_error_is_shown_above_the_app_id() {
+        let mut core = core_with(&[("bad.yaml", "format: 1\n")], window("x", "y", "z"));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            *frame.image,
+            rendered("cheat-sheets/bad.yaml:1:1 — missing field `name`\n\nx · y · z")
+        );
+    }
+
+    #[test]
+    fn cheat_sheets_loaded_while_shown_update_the_overlay() {
+        let mut core = core_with(&[], window("com.visualstudio.code", "", ""));
+        shown(core.handle(Event::PeekPressed));
+        let frame =
+            shown(core.handle(Event::CheatSheetsLoaded(library(&[("code.yaml", VS_CODE)]))));
+        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
     }
 
     #[test]

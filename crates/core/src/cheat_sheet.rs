@@ -1,0 +1,570 @@
+//! The Cheat sheet file: a YAML document of format 1 (ADR 0001).
+//!
+//! The doc comments of the types below become the descriptions in
+//! `schema/cheat-sheet.schema.json`, so they are written for the person, or the
+//! AI, who writes a Cheat sheet.
+
+use std::fmt;
+
+use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::{Deserialize, de::value::MapAccessDeserializer};
+use serde_saphyr::{DefaultMessageFormatter, MessageFormatter};
+
+use crate::{ActiveWindow, AppKeys};
+
+/// A Cheat sheet: the Shortcuts of one App, or of the operating system.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CheatSheet {
+    /// Version of this file format. Always 1.
+    pub format: Format,
+    /// Name of the App, for example `Visual Studio Code`.
+    pub name: Text,
+    /// Which Apps this Cheat sheet is for. A file has either `match` or `system`.
+    #[serde(rename = "match", default)]
+    pub matches: Option<Match>,
+    /// Makes this file the System cheat sheet of one operating system instead of
+    /// a Cheat sheet for an App. A file has either `match` or `system`.
+    #[serde(default)]
+    pub system: Option<System>,
+    /// Colours of the Overlay for this App, each optional.
+    #[serde(default)]
+    pub colors: Colors,
+    /// Groups of Shortcuts. The Overlay keeps the order of Sections and Shortcuts.
+    pub sections: Vec<Section>,
+}
+
+/// Version of the file format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Format;
+
+/// Text that is not empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Text(pub String);
+
+/// Keys of the active window that select this Cheat sheet, per operating system.
+/// The Cheat sheet fits when any key of the current operating system is equal to
+/// the window's, ignoring case. There are no wildcards or regular expressions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Match {
+    /// Keys on Windows.
+    #[serde(default)]
+    pub windows: Option<WindowsMatch>,
+    /// Keys on KDE Plasma.
+    #[serde(default)]
+    pub kde: Option<KdeMatch>,
+}
+
+/// Keys of an App on Windows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WindowsMatch {
+    /// File names of the executable, for example `Code.exe`.
+    #[serde(default)]
+    pub exe: Vec<String>,
+    /// AppUserModelIDs of packaged apps and PWAs.
+    #[serde(default)]
+    pub aumid: Vec<String>,
+    /// Parts of the window title, ignoring case. Works only together with
+    /// `exe` or `aumid`: the Cheat sheet then fits when a key and a part of the
+    /// title both match, and wins over a Cheat sheet without `title`.
+    #[serde(default)]
+    pub title: Vec<String>,
+}
+
+/// Keys of an App on KDE Plasma.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct KdeMatch {
+    /// Desktop file names without `.desktop`, as KWin reports them in
+    /// `desktopFileName`, for example `code` or `com.visualstudio.code`.
+    #[serde(default)]
+    pub desktop_file: Vec<String>,
+    /// Window classes, as KWin reports them in `resourceClass`.
+    #[serde(default)]
+    pub resource_class: Vec<String>,
+    /// Parts of the window title, ignoring case. Works only together with
+    /// `desktop_file` or `resource_class`: the Cheat sheet then fits when a key
+    /// and a part of the title both match, and wins over a Cheat sheet without
+    /// `title`.
+    #[serde(default)]
+    pub title: Vec<String>,
+}
+
+/// An operating system that has a System cheat sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum System {
+    Windows,
+    Kde,
+}
+
+/// Colours that replace the ones from Settings while this App is active.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Colors {
+    /// Colour of ordinary Shortcuts.
+    #[serde(default)]
+    pub normal: Option<Color>,
+    /// Colour of Highlights and of error lines.
+    #[serde(default)]
+    pub highlight: Option<Color>,
+    /// Colour of the outline around the text.
+    #[serde(default)]
+    pub outline: Option<Color>,
+}
+
+/// A colour written as `#rrggbb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Color(pub [u8; 3]);
+
+/// A named group of Shortcuts.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    /// Name of the Section, for example `Editing`.
+    pub name: Text,
+    /// Shortcuts of this Section, in the order the Overlay shows them.
+    pub shortcuts: Vec<Shortcut>,
+}
+
+/// One key combination and what it does.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Shortcut {
+    /// The key combination, shown as written, for example `Ctrl+Shift+P`.
+    /// When it differs between operating systems, write
+    /// `{windows: ..., kde: ...}`; the Shortcut is then hidden on an operating
+    /// system without a value.
+    pub keys: Keys,
+    /// Short description of the action, a few words.
+    pub title: Text,
+    /// Long description of one or two sentences, shown for Highlights.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `true` marks the Shortcut as interesting right now: the Overlay shows it
+    /// larger, at the top.
+    #[serde(default)]
+    pub highlight: bool,
+}
+
+/// The key combination of a Shortcut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Keys {
+    /// The same on every operating system.
+    Same(Text),
+    /// Different per operating system.
+    PerSystem(PerSystemKeys),
+}
+
+/// Key combinations per operating system; at least one is given.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(extend("minProperties" = 1)))]
+#[serde(deny_unknown_fields)]
+pub struct PerSystemKeys {
+    /// The key combination on Windows.
+    #[serde(default)]
+    pub windows: Option<Text>,
+    /// The key combination on KDE Plasma.
+    #[serde(default)]
+    pub kde: Option<Text>,
+}
+
+impl Keys {
+    /// The key combination on `system`, if the Shortcut has one there.
+    pub fn on(&self, system: System) -> Option<&str> {
+        match self {
+            Keys::Same(text) => Some(&text.0),
+            Keys::PerSystem(keys) => match system {
+                System::Windows => keys.windows.as_ref(),
+                System::Kde => keys.kde.as_ref(),
+            }
+            .map(|text| text.0.as_str()),
+        }
+    }
+}
+
+impl CheatSheet {
+    /// Whether this Cheat sheet is for the App of `window`: any key of the window's
+    /// operating system is equal, ignoring case, and when `title` is given, the
+    /// window title contains one of its parts, ignoring case.
+    pub fn fits(&self, window: &ActiveWindow) -> bool {
+        let Some(matches) = &self.matches else {
+            return false;
+        };
+        let (key_fits, titles) = match &window.keys {
+            AppKeys::Kde {
+                desktop_file,
+                resource_class,
+            } => {
+                let Some(kde) = &matches.kde else {
+                    return false;
+                };
+                (
+                    any_equal(&kde.desktop_file, desktop_file)
+                        || any_equal(&kde.resource_class, resource_class),
+                    &kde.title,
+                )
+            }
+        };
+        if !key_fits {
+            return false;
+        }
+        if titles.is_empty() {
+            return true;
+        }
+        let title = window.title.to_lowercase();
+        titles
+            .iter()
+            .any(|part| title.contains(&part.to_lowercase()))
+    }
+}
+
+/// Whether `value`, when not empty, is one of `keys`, ignoring case.
+fn any_equal(keys: &[String], value: &str) -> bool {
+    !value.is_empty()
+        && keys
+            .iter()
+            .any(|key| key.to_lowercase() == value.to_lowercase())
+}
+
+/// Why a Cheat sheet file is invalid: the first problem in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    /// 1-based line and column, when known.
+    pub location: Option<(usize, usize)>,
+    pub message: String,
+    /// The message with an excerpt of the file around the problem, for the log.
+    pub detail: String,
+}
+
+/// Reads one Cheat sheet file. The whole file is checked: any problem makes it invalid.
+pub fn parse(yaml: &str) -> Result<CheatSheet, ParseError> {
+    serde_saphyr::from_str(yaml).map_err(|error| ParseError {
+        location: error
+            .location()
+            .map(|l| (l.line() as usize, l.column() as usize)),
+        message: DefaultMessageFormatter
+            .format_message(error.without_snippet())
+            .into_owned(),
+        detail: error.to_string(),
+    })
+}
+
+impl<'de> Deserialize<'de> for Format {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match u64::deserialize(deserializer)? {
+            1 => Ok(Format),
+            other => Err(de::Error::custom(format!(
+                "unsupported format {other}, expected 1"
+            ))),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.trim().is_empty() {
+            return Err(de::Error::custom("empty text"));
+        }
+        Ok(Text(text))
+    }
+}
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let invalid = || de::Error::custom(format!("invalid colour {text:?}, expected #rrggbb"));
+        let hex = text.strip_prefix('#').ok_or_else(invalid)?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid());
+        Ok(Color([byte(0)?, byte(2)?, byte(4)?]))
+    }
+}
+
+impl<'de> Deserialize<'de> for Keys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeysVisitor;
+
+        impl<'de> Visitor<'de> for KeysVisitor {
+            type Value = Keys;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a key combination, or a map with `windows` and `kde`")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Keys, E> {
+                if value.trim().is_empty() {
+                    return Err(E::custom("empty key combination"));
+                }
+                Ok(Keys::Same(Text(value.to_owned())))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Keys, A::Error> {
+                let keys = PerSystemKeys::deserialize(MapAccessDeserializer::new(map))?;
+                if keys.windows.is_none() && keys.kde.is_none() {
+                    return Err(de::Error::custom(
+                        "no key combination: give `windows`, `kde` or both",
+                    ));
+                }
+                Ok(Keys::PerSystem(keys))
+            }
+        }
+
+        deserializer.deserialize_any(KeysVisitor)
+    }
+}
+
+/// Hand-written schemas of the types whose YAML form differs from their Rust form.
+#[cfg(test)]
+mod schema {
+    use std::borrow::Cow;
+
+    use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+
+    use super::*;
+
+    impl JsonSchema for Format {
+        fn schema_name() -> Cow<'static, str> {
+            "Format".into()
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            json_schema!({ "const": 1 })
+        }
+    }
+
+    impl JsonSchema for Text {
+        fn schema_name() -> Cow<'static, str> {
+            "Text".into()
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            json_schema!({ "type": "string", "minLength": 1 })
+        }
+    }
+
+    impl JsonSchema for Color {
+        fn schema_name() -> Cow<'static, str> {
+            "Color".into()
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            json_schema!({ "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" })
+        }
+    }
+
+    impl JsonSchema for Keys {
+        fn schema_name() -> Cow<'static, str> {
+            "Keys".into()
+        }
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            json_schema!({
+                "anyOf": [
+                    generator.subschema_for::<Text>(),
+                    generator.subschema_for::<PerSystemKeys>(),
+                ]
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VS_CODE: &str = r##"
+format: 1
+name: Visual Studio Code
+match:
+  windows:
+    exe: [Code.exe]
+    aumid: []
+  kde:
+    desktop_file: [code, com.visualstudio.code]
+    resource_class: [Code]
+colors:
+  highlight: "#ffd23f"
+sections:
+  - name: General
+    shortcuts:
+      - keys: Ctrl+Shift+P
+        title: Command palette
+        description: Run any command by name.
+        highlight: true
+      - keys:
+          windows: Shift+Alt+F
+          kde: Ctrl+Shift+I
+        title: Format document
+"##;
+
+    fn text(s: &str) -> Text {
+        Text(s.to_owned())
+    }
+
+    fn error(yaml: &str) -> ParseError {
+        parse(yaml).expect_err("the file is invalid")
+    }
+
+    #[test]
+    fn the_example_from_the_format_decision_parses() {
+        let sheet = parse(VS_CODE).expect("valid");
+        assert_eq!(sheet.name, text("Visual Studio Code"));
+        let kde = sheet.matches.unwrap().kde.unwrap();
+        assert_eq!(kde.desktop_file, ["code", "com.visualstudio.code"]);
+        assert_eq!(kde.resource_class, ["Code"]);
+        assert_eq!(sheet.colors.highlight, Some(Color([0xff, 0xd2, 0x3f])));
+        assert_eq!(sheet.colors.normal, None);
+        let shortcuts = &sheet.sections[0].shortcuts;
+        assert_eq!(shortcuts[0].keys, Keys::Same(text("Ctrl+Shift+P")));
+        assert!(shortcuts[0].highlight);
+        assert_eq!(
+            shortcuts[0].description.as_deref(),
+            Some("Run any command by name.")
+        );
+        assert_eq!(shortcuts[1].keys.on(System::Kde), Some("Ctrl+Shift+I"));
+        assert_eq!(shortcuts[1].keys.on(System::Windows), Some("Shift+Alt+F"));
+        assert!(!shortcuts[1].highlight);
+    }
+
+    #[test]
+    fn a_system_cheat_sheet_parses() {
+        let sheet = parse(
+            "format: 1\nname: KDE Plasma\nsystem: kde\nsections:\n  - name: Windows\n    shortcuts:\n      - {keys: Meta+Up, title: Maximize}\n",
+        )
+        .expect("valid");
+        assert_eq!(sheet.system, Some(System::Kde));
+        assert_eq!(sheet.matches, None);
+    }
+
+    #[test]
+    fn per_system_keys_may_leave_a_system_out() {
+        let sheet = parse(
+            "format: 1\nname: A\nsections:\n  - name: S\n    shortcuts:\n      - keys: {windows: Win+E}\n        title: Explorer\n",
+        )
+        .expect("valid");
+        let keys = &sheet.sections[0].shortcuts[0].keys;
+        assert_eq!(keys.on(System::Windows), Some("Win+E"));
+        assert_eq!(keys.on(System::Kde), None);
+    }
+
+    #[test]
+    fn an_unknown_field_is_an_error_at_its_line_and_column() {
+        let e = error(
+            "format: 1\nname: A\nsections:\n  - name: S\n    colour: red\n    shortcuts: []\n",
+        );
+        assert_eq!(e.location, Some((5, 5)));
+        assert!(
+            e.message.contains("unknown field `colour`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_inside_per_system_keys_is_an_error() {
+        let e = error(
+            "format: 1\nname: A\nsections:\n  - name: S\n    shortcuts:\n      - keys: {linux: Ctrl+A}\n        title: T\n",
+        );
+        assert!(e.message.contains("unknown field `linux`"), "{}", e.message);
+    }
+
+    #[test]
+    fn per_system_keys_need_at_least_one_system() {
+        let e = error(
+            "format: 1\nname: A\nsections:\n  - name: S\n    shortcuts:\n      - keys: {}\n        title: T\n",
+        );
+        assert!(e.message.contains("no key combination"), "{}", e.message);
+    }
+
+    #[test]
+    fn another_format_is_an_error() {
+        let e = error("format: 2\nname: A\nsections: []\n");
+        assert_eq!(e.location, Some((1, 9)));
+        assert!(e.message.contains("unsupported format 2"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_missing_field_is_an_error() {
+        let e = error("format: 1\nname: A\n");
+        assert!(
+            e.message.contains("missing field `sections`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn empty_keys_are_an_error() {
+        let e = error(
+            "format: 1\nname: A\nsections:\n  - name: S\n    shortcuts:\n      - keys: \"\"\n        title: T\n",
+        );
+        assert_eq!(e.location.map(|(line, _)| line), Some(6));
+        assert!(e.message.contains("empty key combination"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_colour_must_be_rrggbb() {
+        let e = error("format: 1\nname: A\ncolors:\n  outline: \"#fff\"\nsections: []\n");
+        assert_eq!(e.location.map(|(line, _)| line), Some(4));
+        assert!(e.message.contains("expected #rrggbb"), "{}", e.message);
+    }
+
+    /// `schema/` at the root of the repository; `install` copies it to the configuration folder.
+    fn schema_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema")
+    }
+
+    /// Regenerate with `UPDATE_SCHEMA=1 cargo test -p hotkey-overlay-core`.
+    #[test]
+    fn the_committed_schema_is_up_to_date() {
+        let mut schema = schemars::generate::SchemaSettings::draft2020_12()
+            .into_generator()
+            .into_root_schema_for::<CheatSheet>();
+        schema.insert("title".into(), "Hotkey Overlay cheat sheet".into());
+        let generated = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+        let path = schema_dir().join("cheat-sheet.schema.json");
+        if std::env::var_os("UPDATE_SCHEMA").is_some() {
+            std::fs::write(&path, &generated).unwrap();
+        }
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed == generated,
+            "{} is out of date: run UPDATE_SCHEMA=1 cargo test -p hotkey-overlay-core",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn every_example_in_the_format_document_parses() {
+        let path = schema_dir().join("cheat-sheet-format.md");
+        let document = std::fs::read_to_string(&path).expect("cheat-sheet-format.md");
+        let examples: Vec<&str> = document
+            .split("```yaml\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap())
+            .collect();
+        assert!(!examples.is_empty());
+        for example in examples {
+            if let Err(e) = parse(example) {
+                panic!("{}\n{example}", e.detail);
+            }
+        }
+    }
+
+    #[test]
+    fn broken_yaml_is_an_error() {
+        let e = error("format: 1\nname: [A\n");
+        assert!(e.location.is_some());
+    }
+}

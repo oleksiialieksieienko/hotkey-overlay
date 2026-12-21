@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hotkey Overlay cheat sheet",
+  "description": "A Cheat sheet: the Shortcuts of one App, or of the operating system.",
+  "type": "object",
+  "properties": {
+    "colors": {
+      "description": "Colours of the Overlay for this App, each optional.",
+      "$ref": "#/$defs/Colors"
+    },
+    "format": {
+      "description": "Version of this file format. Always 1.",
+      "$ref": "#/$defs/Format"
+    },
+    "match": {
+      "description": "Which Apps this Cheat sheet is for. A file has either `match` or `system`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Match"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "name": {
+      "description": "Name of the App, for example `Visual Studio Code`.",
+      "$ref": "#/$defs/Text"
+    },
+    "sections": {
+      "description": "Groups of Shortcuts. The Overlay keeps the order of Sections and Shortcuts.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Section"
+      }
+    },
+    "system": {
+      "description": "Makes this file the System cheat sheet of one operating system instead of\na Cheat sheet for an App. A file has either `match` or `system`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/System"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "name",
+    "sections"
+  ],
+  "$defs": {
+    "Color": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "Colors": {
+      "description": "Colours that replace the ones from Settings while this App is active.",
+      "type": "object",
+      "properties": {
+        "highlight": {
+          "description": "Colour of Highlights and of error lines.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "normal": {
+          "description": "Colour of ordinary Shortcuts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outline": {
+          "description": "Colour of the outline around the text.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Format": {
+      "const": 1
+    },
+    "KdeMatch": {
+      "description": "Keys of an App on KDE Plasma.",
+      "type": "object",
+      "properties": {
+        "desktop_file": {
+          "description": "Desktop file names without `.desktop`, as KWin reports them in\n`desktopFileName`, for example `code` or `com.visualstudio.code`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "resource_class": {
+          "description": "Window classes, as KWin reports them in `resourceClass`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "description": "Parts of the window title, ignoring case. Works only together with\n`desktop_file` or `resource_class`: the Cheat sheet then fits when a key\nand a part of the title both match, and wins over a Cheat sheet without\n`title`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Keys": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Text"
+        },
+        {
+          "$ref": "#/$defs/PerSystemKeys"
+        }
+      ]
+    },
+    "Match": {
+      "description": "Keys of the active window that select this Cheat sheet, per operating system.\nThe Cheat sheet fits when any key of the current operating system is equal to\nthe window's, ignoring case. There are no wildcards or regular expressions.",
+      "type": "object",
+      "properties": {
+        "kde": {
+          "description": "Keys on KDE Plasma.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KdeMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windows": {
+          "description": "Keys on Windows.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WindowsMatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PerSystemKeys": {
+      "description": "Key combinations per operating system; at least one is given.",
+      "type": "object",
+      "properties": {
+        "kde": {
+          "description": "The key combination on KDE Plasma.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windows": {
+          "description": "The key combination on Windows.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "Section": {
+      "description": "A named group of Shortcuts.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name of the Section, for example `Editing`.",
+          "$ref": "#/$defs/Text"
+        },
+        "shortcuts": {
+          "description": "Shortcuts of this Section, in the order the Overlay shows them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Shortcut"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "shortcuts"
+      ]
+    },
+    "Shortcut": {
+      "description": "One key combination and what it does.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "Long description of one or two sentences, shown for Highlights.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "highlight": {
+          "description": "`true` marks the Shortcut as interesting right now: the Overlay shows it\nlarger, at the top.",
+          "type": "boolean",
+          "default": false
+        },
+        "keys": {
+          "description": "The key combination, shown as written, for example `Ctrl+Shift+P`.\nWhen it differs between operating systems, write\n`{windows: ..., kde: ...}`; the Shortcut is then hidden on an operating\nsystem without a value.",
+          "$ref": "#/$defs/Keys"
+        },
+        "title": {
+          "description": "Short description of the action, a few words.",
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "keys",
+        "title"
+      ]
+    },
+    "System": {
+      "description": "An operating system that has a System cheat sheet.",
+      "type": "string",
+      "enum": [
+        "windows",
+        "kde"
+      ]
+    },
+    "Text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "WindowsMatch": {
+      "description": "Keys of an App on Windows.",
+      "type": "object",
+      "properties": {
+        "aumid": {
+          "description": "AppUserModelIDs of packaged apps and PWAs.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "exe": {
+          "description": "File names of the executable, for example `Code.exe`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "description": "Parts of the window title, ignoring case. Works only together with\n`exe` or `aumid`: the Cheat sheet then fits when a key and a part of the\ntitle both match, and wins over a Cheat sheet without `title`.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

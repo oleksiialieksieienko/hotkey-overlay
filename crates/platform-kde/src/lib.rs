@@ -32,6 +32,23 @@ pub const PORTAL_APP_ID: &str = "io.github.oleksiialieksieienko.HotkeyOverlay";
 
 type Error = Box<dyn std::error::Error>;
 
+/// The configuration folder: `$XDG_CONFIG_HOME/hotkey-overlay`, by default
+/// `~/.config/hotkey-overlay`.
+pub fn config_dir() -> Result<std::path::PathBuf, Error> {
+    use std::path::{Path, PathBuf};
+    let config_home = match std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+    {
+        Some(dir) => dir,
+        None => std::env::var_os("HOME")
+            .filter(|h| Path::new(h).is_absolute())
+            .map(|h| PathBuf::from(h).join(".config"))
+            .ok_or("HOME is not set to an absolute path")?,
+    };
+    Ok(config_home.join("hotkey-overlay"))
+}
+
 /// How long exiting waits for the KWin script to finish loading, to unload it.
 const KWIN_LOAD_WAIT: Duration = Duration::from_secs(1);
 
