@@ -1,17 +1,26 @@
-//! KDE Plasma (Wayland) backend: turns portal signals and Wayland outputs into
-//! core events, and shows the core's buffer on a layer-shell surface.
+//! KDE Plasma (Wayland) backend: turns portal signals, the active window from
+//! KWin and Wayland outputs into core events, and shows the core's buffer on a
+//! layer-shell surface.
 //!
 //! Everything runs on one thread in a `calloop` event loop, without polling:
-//! the Wayland socket and the portal futures wake the loop only when needed.
+//! the Wayland socket, the D-Bus futures and signals wake the loop only when needed.
 
+mod kwin;
 mod portal;
 mod wayland;
 
-use calloop::{EventLoop, channel, futures::executor};
+use std::time::{Duration, Instant};
+
+use calloop::{
+    EventLoop, channel,
+    futures::executor,
+    signals::{Signal, Signals},
+};
 use calloop_wayland_source::WaylandSource;
 use hotkey_overlay_core::{Core, Event};
 use smithay_client_toolkit::reexports::client::{Connection, globals::registry_queue_init};
 
+use kwin::{KwinEvent, KwinScript};
 use portal::PortalEvent;
 use wayland::State;
 
@@ -21,8 +30,14 @@ pub const PORTAL_APP_ID: &str = "io.github.oleksiialieksieienko.HotkeyOverlay";
 
 type Error = Box<dyn std::error::Error>;
 
-/// Runs until a fatal error.
+/// How long exiting waits for the KWin script to finish loading, to unload it.
+const KWIN_LOAD_WAIT: Duration = Duration::from_secs(1);
+
+/// Runs until SIGINT or SIGTERM, or until a fatal error.
 pub fn run(core: Core) -> Result<(), Error> {
+    // First, before any thread starts: threads inherit the blocked signals.
+    let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?;
+
     let connection = Connection::connect_to_env()
         .map_err(|e| format!("Cannot connect to the Wayland compositor: {e}"))?;
     let (globals, queue) = registry_queue_init(&connection)?;
@@ -43,25 +58,75 @@ pub fn run(core: Core) -> Result<(), Error> {
         .insert_source(portal_executor, |(), _, _| {})
         .map_err(|e| format!("Cannot start the portal executor: {}", e.error))?;
     handle
-        .insert_source(portal_events, move |event, _, state: &mut State| {
-            let channel::Event::Msg(event) = event else {
-                return;
-            };
-            match event {
-                PortalEvent::PeekPressed => state.handle(Event::PeekPressed, &qh),
-                PortalEvent::PeekReleased => state.handle(Event::PeekReleased, &qh),
-                PortalEvent::Failed(error) => {
-                    state.fatal = Some(format!("GlobalShortcuts portal: {error}"));
+        .insert_source(portal_events, {
+            let qh = qh.clone();
+            move |event, _, state: &mut State| {
+                let channel::Event::Msg(event) = event else {
+                    return;
+                };
+                match event {
+                    PortalEvent::PeekPressed => state.handle(Event::PeekPressed, &qh),
+                    PortalEvent::PeekReleased => state.handle(Event::PeekReleased, &qh),
+                    PortalEvent::Failed(error) => {
+                        state.fatal = Some(format!("GlobalShortcuts portal: {error}"));
+                    }
                 }
             }
         })
         .map_err(|e| format!("Cannot listen to the portal: {}", e.error))?;
 
+    let (kwin_sender, kwin_events) = channel::channel::<KwinEvent>();
+    scheduler.schedule(kwin::run(kwin_sender))?;
+    handle
+        .insert_source(kwin_events, move |event, _, state: &mut State| {
+            let channel::Event::Msg(event) = event else {
+                return;
+            };
+            match event {
+                KwinEvent::Loaded(script) => state.kwin = KwinScript::Running(script),
+                KwinEvent::Window(message) => {
+                    match kwin::parse(&message, |name| state.monitor_named(name)) {
+                        Ok(window) => state.handle(Event::AppChanged(window), &qh),
+                        Err(e) => log::warn!("Bad message from the KWin script: {e}: {message}"),
+                    }
+                }
+                KwinEvent::Failed(error) => {
+                    state.kwin = KwinScript::Stopped;
+                    state.fatal = Some(format!("KWin script: {error}"));
+                }
+            }
+        })
+        .map_err(|e| format!("Cannot listen to KWin: {}", e.error))?;
+
+    handle
+        .insert_source(signals, |signal, _, state: &mut State| {
+            log::debug!("{:?}: exiting", signal.signal());
+            state.quit = true;
+        })
+        .map_err(|e| format!("Cannot listen to signals: {}", e.error))?;
+
     log::debug!("Running");
-    loop {
-        event_loop.dispatch(None, &mut state)?;
+    let result = loop {
+        if let Err(e) = event_loop.dispatch(None, &mut state) {
+            break Err(e.into());
+        }
         if let Some(error) = state.fatal.take() {
-            return Err(error.into());
+            break Err(error.into());
+        }
+        if state.quit {
+            break Ok(());
+        }
+    };
+    // A load still under way would leave the script in KWin: let it finish first.
+    let deadline = Instant::now() + KWIN_LOAD_WAIT;
+    while matches!(state.kwin, KwinScript::Loading) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || event_loop.dispatch(left, &mut state).is_err() {
+            break;
         }
     }
+    if let KwinScript::Running(script) = std::mem::replace(&mut state.kwin, KwinScript::Stopped) {
+        script.unload();
+    }
+    result
 }

@@ -1,7 +1,7 @@
 //! Platform-independent core of Hotkey Overlay.
 //!
 //! The core is a state machine. A platform backend feeds it [`Event`]s (Peek key
-//! pressed or released, the list of monitors) and carries out the [`Command`] it
+//! pressed or released, the list of monitors, the active App) and carries out the [`Command`] it
 //! returns: show a ready RGBA buffer on monitor M in rectangle R, or hide it.
 //! The core has no system dependencies, so all of its logic is tested without
 //! windows.
@@ -12,8 +12,10 @@ use std::rc::Rc;
 
 pub use render::{Image, Renderer};
 
-/// Text shown until cheat sheets exist.
-pub const PLACEHOLDER_TEXT: &str = "Hotkey Overlay\nRelease the Peek key to hide";
+/// Text shown when no window is active.
+pub const NO_APP_TEXT: &str = "No active app";
+/// Stands for an empty field in the App id.
+const EMPTY_FIELD: &str = "—";
 
 /// Identifies a monitor for the platform. On KDE it is the `wl_output` global name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,6 +42,59 @@ pub struct Rect {
     pub height: u32,
 }
 
+/// What identifies an App on one operating system; Cheat sheets match these keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppKeys {
+    /// KDE Plasma: KWin's `desktopFileName` and `resourceClass` of the window.
+    Kde {
+        desktop_file: String,
+        resource_class: String,
+    },
+}
+
+/// Where the active window is, in logical pixels of the global desktop space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowGeometry {
+    /// The monitor the window is on, if the platform knows it.
+    pub monitor: Option<MonitorId>,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The active window as the platform reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveWindow {
+    pub keys: AppKeys,
+    pub title: String,
+    pub geometry: WindowGeometry,
+}
+
+impl ActiveWindow {
+    /// The App id as the Overlay shows it: `desktop_file · resource_class · title` on KDE.
+    pub fn app_id(&self) -> String {
+        let field = |s: &str| {
+            if s.is_empty() {
+                EMPTY_FIELD.to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
+        let fields = match &self.keys {
+            AppKeys::Kde {
+                desktop_file,
+                resource_class,
+            } => [
+                field(desktop_file),
+                field(resource_class),
+                field(&self.title),
+            ],
+        };
+        fields.join(" · ")
+    }
+}
+
 /// Input from the platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -47,6 +102,8 @@ pub enum Event {
     PeekReleased,
     /// The full current list of monitors, replacing the previous one.
     MonitorsChanged(Vec<Monitor>),
+    /// The active window or its title changed; `None` when no window is active.
+    AppChanged(Option<ActiveWindow>),
 }
 
 /// What the core wants on screen.
@@ -81,7 +138,7 @@ impl Core {
     pub fn new() -> Self {
         Self {
             renderer: Renderer::new(),
-            text: PLACEHOLDER_TEXT.to_owned(),
+            text: NO_APP_TEXT.to_owned(),
             monitors: Vec::new(),
             visible: false,
             rendered: None,
@@ -115,16 +172,29 @@ impl Core {
                 self.monitors = monitors;
                 // Render ahead, so that the Peek key only has to attach a buffer.
                 let frame = self.frame();
-                if !self.visible {
-                    return None;
-                }
-                match frame {
-                    Some(frame) => Some(Command::Show(frame)),
-                    None => {
-                        self.visible = false;
-                        Some(Command::Hide)
-                    }
-                }
+                self.redraw(frame)
+            }
+            Event::AppChanged(window) => {
+                log::debug!("Active window: {window:?}");
+                self.text = window.map_or_else(|| NO_APP_TEXT.to_owned(), |w| w.app_id());
+                self.rendered = None;
+                // Titles can change often; while hidden, render on the next press.
+                let frame = if self.visible { self.frame() } else { None };
+                self.redraw(frame)
+            }
+        }
+    }
+
+    /// While the Overlay is shown, replaces it with `frame`, or hides it when there is none.
+    fn redraw(&mut self, frame: Option<Frame>) -> Option<Command> {
+        if !self.visible {
+            return None;
+        }
+        match frame {
+            Some(frame) => Some(Command::Show(frame)),
+            None => {
+                self.visible = false;
+                Some(Command::Hide)
             }
         }
     }
@@ -280,5 +350,75 @@ mod tests {
             Some(Command::Hide)
         );
         assert_eq!(core.handle(Event::PeekReleased), None);
+    }
+
+    fn konsole(title: &str) -> ActiveWindow {
+        ActiveWindow {
+            keys: AppKeys::Kde {
+                desktop_file: "org.kde.konsole".into(),
+                resource_class: "org.kde.konsole".into(),
+            },
+            title: title.into(),
+            geometry: WindowGeometry {
+                monitor: Some(MonitorId(7)),
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+        }
+    }
+
+    fn rendered(text: &str) -> Image {
+        Renderer::new().render(text, 1)
+    }
+
+    #[test]
+    fn press_shows_the_app_id_of_the_active_window() {
+        let mut core = core_with_monitor();
+        assert_eq!(
+            core.handle(Event::AppChanged(Some(konsole("~ : bash")))),
+            None
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            *frame.image,
+            rendered("org.kde.konsole · org.kde.konsole · ~ : bash")
+        );
+    }
+
+    #[test]
+    fn title_change_while_shown_updates_the_overlay() {
+        let mut core = core_with_monitor();
+        core.handle(Event::AppChanged(Some(konsole("~ : bash"))));
+        shown(core.handle(Event::PeekPressed));
+        let frame = shown(core.handle(Event::AppChanged(Some(konsole("~ : vim")))));
+        assert_eq!(
+            *frame.image,
+            rendered("org.kde.konsole · org.kde.konsole · ~ : vim")
+        );
+        assert_eq!(core.handle(Event::PeekReleased), Some(Command::Hide));
+    }
+
+    #[test]
+    fn no_active_window_shows_no_app() {
+        let mut core = core_with_monitor();
+        core.handle(Event::AppChanged(Some(konsole("~ : bash"))));
+        core.handle(Event::AppChanged(None));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered("No active app"));
+    }
+
+    #[test]
+    fn empty_fields_of_the_app_id_show_as_a_dash() {
+        let mut core = core_with_monitor();
+        let mut window = konsole("");
+        window.keys = AppKeys::Kde {
+            desktop_file: String::new(),
+            resource_class: "steam".into(),
+        };
+        core.handle(Event::AppChanged(Some(window)));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered("— · steam · —"));
     }
 }

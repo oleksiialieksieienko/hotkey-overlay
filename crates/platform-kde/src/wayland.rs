@@ -32,6 +32,8 @@ use smithay_client_toolkit::{
     },
 };
 
+use crate::kwin::KwinScript;
+
 /// Window type KWin skips in its `scale` and `fadingpopups` effects.
 const NAMESPACE: &str = "utility";
 
@@ -49,6 +51,10 @@ pub struct State {
     pressed_at: Option<Instant>,
     /// Set when the event loop has to stop with this error.
     pub fatal: Option<String>,
+    /// Set when the program has to exit.
+    pub quit: bool,
+    /// The KWin script that reports the active window; unloaded on exit.
+    pub kwin: KwinScript,
 }
 
 /// One shown Overlay.
@@ -79,6 +85,8 @@ impl State {
             overlay: None,
             pressed_at: None,
             fatal: None,
+            quit: false,
+            kwin: KwinScript::Loading,
         })
     }
 
@@ -190,6 +198,15 @@ impl State {
         if let Some(at) = self.pressed_at {
             log::debug!("Buffer committed {:?} after the Peek key", at.elapsed());
         }
+    }
+
+    /// The monitor whose `wl_output` has this name (as KWin's `output.name`).
+    pub fn monitor_named(&self, name: &str) -> Option<MonitorId> {
+        self.outputs
+            .outputs()
+            .filter_map(|o| self.outputs.info(&o))
+            .find(|info| info.name.as_deref() == Some(name))
+            .map(|info| MonitorId(info.id))
     }
 
     /// Reports the current monitors to the core.

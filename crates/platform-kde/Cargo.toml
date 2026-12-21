@@ -10,7 +10,10 @@ publish.workspace = true
 hotkey-overlay-core.workspace = true
 log.workspace = true
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts"] }
-calloop = { version = "0.14", features = ["executor"] }
+calloop = { version = "0.14", features = ["executor", "signals"] }
 calloop-wayland-source = "0.4"
 futures-lite = "2"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
