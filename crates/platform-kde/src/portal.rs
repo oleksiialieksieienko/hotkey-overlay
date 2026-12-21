@@ -49,7 +49,7 @@ async fn listen(events: &Sender<PortalEvent>) -> Result<(), Box<dyn std::error::
     // registered before any other portal call and matching a `.desktop` file.
     if let Err(error) = ashpd::register_host_app(PORTAL_APP_ID.try_into()?).await {
         return Err(format!(
-            "{error}. The portal needs ~/.local/share/applications/{PORTAL_APP_ID}.desktop"
+            "{error}. The portal needs {PORTAL_APP_ID}.desktop: run `hotkey-overlay install`"
         )
         .into());
     }

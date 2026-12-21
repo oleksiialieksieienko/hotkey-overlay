@@ -3,19 +3,37 @@
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: hotkey-overlay [--verbose]
+Usage: hotkey-overlay [--verbose] [install]
 
 Shows the cheat sheet of the current app while the Peek key is held.
 
+Commands:
+  install        Install this binary for the current user and start it
+
 Options:
   -v, --verbose  Log details, not only warnings and errors
+  -V, --version  Show the version and the git commit
   -h, --help     Show this help";
+
+const VERSION: &str = concat!(
+    "hotkey-overlay ",
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("HOTKEY_OVERLAY_COMMIT"),
+    ")"
+);
 
 fn main() -> ExitCode {
     let mut verbose = false;
+    let mut install = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "-v" | "--verbose" => verbose = true,
+            "install" => install = true,
+            "-V" | "--version" => {
+                println!("{VERSION}");
+                return ExitCode::SUCCESS;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -28,6 +46,15 @@ fn main() -> ExitCode {
     }
     init_log(verbose);
 
+    if install {
+        return match self::install() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Install failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -57,6 +84,16 @@ fn init_log(verbose: bool) {
 #[cfg(target_os = "linux")]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     hotkey_overlay_platform_kde::run(hotkey_overlay_core::Core::new())
+}
+
+#[cfg(target_os = "linux")]
+fn install() -> Result<(), Box<dyn std::error::Error>> {
+    hotkey_overlay_platform_kde::install()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install() -> Result<(), Box<dyn std::error::Error>> {
+    Err("This platform is not supported yet".into())
 }
 
 #[cfg(not(target_os = "linux"))]

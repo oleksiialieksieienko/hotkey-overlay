@@ -2,7 +2,7 @@
 Type=Application
 Name=Hotkey Overlay
 Comment=Shows the cheat sheet of the current app while a key is held
-Exec=hotkey-overlay
+Exec=@EXEC@
 Icon=input-keyboard
 Terminal=false
 Categories=Utility;
