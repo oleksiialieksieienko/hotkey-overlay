@@ -5,7 +5,8 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 Usage: hotkey-overlay [--verbose] [install]
 
-Shows the cheat sheet of the current app while the Peek key is held.
+Shows the cheat sheet of the current app while the Peek key is held, and
+the system cheat sheet while the System peek key is held.
 
 Commands:
   install        Install this binary for the current user and start it
@@ -83,10 +84,10 @@ fn init_log(verbose: bool) {
 
 #[cfg(target_os = "linux")]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    use hotkey_overlay_core::{Core, Event, Library};
+    use hotkey_overlay_core::{Core, Event, Library, System};
     let config_dir = hotkey_overlay_platform_kde::config_dir()?;
     log::debug!("Reading cheat sheets from {}", config_dir.display());
-    let mut core = Core::new();
+    let mut core = Core::new(System::Kde);
     core.handle(Event::CheatSheetsLoaded(Library::load(&config_dir)));
     hotkey_overlay_platform_kde::run(core)
 }

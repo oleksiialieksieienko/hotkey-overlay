@@ -86,6 +86,8 @@ pub fn run(core: Core) -> Result<(), Error> {
                 match event {
                     PortalEvent::PeekPressed => state.handle(Event::PeekPressed, &qh),
                     PortalEvent::PeekReleased => state.handle(Event::PeekReleased, &qh),
+                    PortalEvent::SystemPeekPressed => state.handle(Event::SystemPeekPressed, &qh),
+                    PortalEvent::SystemPeekReleased => state.handle(Event::SystemPeekReleased, &qh),
                     PortalEvent::Failed(error) => {
                         state.fatal = Some(format!("GlobalShortcuts portal: {error}"));
                     }

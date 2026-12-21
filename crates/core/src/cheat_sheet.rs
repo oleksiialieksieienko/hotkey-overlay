@@ -12,27 +12,107 @@ use serde_saphyr::{DefaultMessageFormatter, MessageFormatter};
 
 use crate::{ActiveWindow, AppKeys};
 
+/// A checked Cheat sheet: the Shortcuts of one App, or of the operating system.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "CheatSheetFile")]
+pub struct CheatSheet {
+    /// Name of the App or of the operating system.
+    pub name: Text,
+    /// Which Apps this Cheat sheet is for, or which operating system.
+    pub target: Target,
+    /// Colours of the Overlay while this Cheat sheet is shown, each optional.
+    pub colors: Colors,
+    /// Groups of Shortcuts, in the order the Overlay shows them.
+    pub sections: Vec<Section>,
+}
+
+/// What a Cheat sheet is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// The Apps whose keys match.
+    App(Match),
+    /// The System cheat sheet of one operating system.
+    System(System),
+}
+
 /// A Cheat sheet: the Shortcuts of one App, or of the operating system.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(
+    test,
+    schemars(extend(
+        "oneOf" = [{ "required": ["match"] }, { "required": ["system"] }],
+        "if" = { "required": ["system"] },
+        "then" = {
+            "properties": { "sections": { "items": { "properties": { "shortcuts": {
+                "items": { "properties": { "keys": { "type": "string" } } }
+            } } } } }
+        }
+    ))
+)]
 #[serde(deny_unknown_fields)]
-pub struct CheatSheet {
+struct CheatSheetFile {
     /// Version of this file format. Always 1.
-    pub format: Format,
+    format: Format,
     /// Name of the App, for example `Visual Studio Code`.
-    pub name: Text,
+    name: Text,
     /// Which Apps this Cheat sheet is for. A file has either `match` or `system`.
     #[serde(rename = "match", default)]
-    pub matches: Option<Match>,
+    matches: Option<Match>,
     /// Makes this file the System cheat sheet of one operating system instead of
-    /// a Cheat sheet for an App. A file has either `match` or `system`.
+    /// a Cheat sheet for an App. A file has either `match` or `system`. Its
+    /// `keys` are plain strings.
     #[serde(default)]
-    pub system: Option<System>,
+    system: Option<System>,
     /// Colours of the Overlay for this App, each optional.
     #[serde(default)]
-    pub colors: Colors,
+    colors: Colors,
     /// Groups of Shortcuts. The Overlay keeps the order of Sections and Shortcuts.
-    pub sections: Vec<Section>,
+    sections: Vec<Section>,
+}
+
+impl TryFrom<CheatSheetFile> for CheatSheet {
+    type Error = String;
+
+    fn try_from(file: CheatSheetFile) -> Result<Self, String> {
+        let CheatSheetFile {
+            format: Format,
+            name,
+            matches,
+            system,
+            colors,
+            sections,
+        } = file;
+        let target = match (matches, system) {
+            (Some(_), Some(_)) => {
+                return Err("both `match` and `system`: a file has only one of them".into());
+            }
+            (None, None) => return Err("give `match` or `system`".into()),
+            (Some(matches), None) => {
+                matches.check()?;
+                Target::App(matches)
+            }
+            (None, Some(system)) => {
+                let per_system = sections
+                    .iter()
+                    .flat_map(|section| &section.shortcuts)
+                    .find(|shortcut| matches!(shortcut.keys, Keys::PerSystem(_)));
+                if let Some(shortcut) = per_system {
+                    return Err(format!(
+                        "`keys` of \"{}\": a system cheat sheet takes a plain string, not a map",
+                        shortcut.title.0
+                    ));
+                }
+                Target::System(system)
+            }
+        };
+        Ok(CheatSheet {
+            name,
+            target,
+            colors,
+            sections,
+        })
+    }
 }
 
 /// Version of the file format.
@@ -61,6 +141,13 @@ pub struct Match {
 /// Keys of an App on Windows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(extend(
+    "if" = { "required": ["title"], "properties": { "title": { "minItems": 1 } } },
+    "then" = { "anyOf": [
+        { "required": ["exe"], "properties": { "exe": { "minItems": 1 } } },
+        { "required": ["aumid"], "properties": { "aumid": { "minItems": 1 } } }
+    ] }
+)))]
 #[serde(deny_unknown_fields)]
 pub struct WindowsMatch {
     /// File names of the executable, for example `Code.exe`.
@@ -73,12 +160,19 @@ pub struct WindowsMatch {
     /// `exe` or `aumid`: the Cheat sheet then fits when a key and a part of the
     /// title both match, and wins over a Cheat sheet without `title`.
     #[serde(default)]
-    pub title: Vec<String>,
+    pub title: Vec<Text>,
 }
 
 /// Keys of an App on KDE Plasma.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(extend(
+    "if" = { "required": ["title"], "properties": { "title": { "minItems": 1 } } },
+    "then" = { "anyOf": [
+        { "required": ["desktop_file"], "properties": { "desktop_file": { "minItems": 1 } } },
+        { "required": ["resource_class"], "properties": { "resource_class": { "minItems": 1 } } }
+    ] }
+)))]
 #[serde(deny_unknown_fields)]
 pub struct KdeMatch {
     /// Desktop file names without `.desktop`, as KWin reports them in
@@ -93,7 +187,7 @@ pub struct KdeMatch {
     /// and a part of the title both match, and wins over a Cheat sheet without
     /// `title`.
     #[serde(default)]
-    pub title: Vec<String>,
+    pub title: Vec<Text>,
 }
 
 /// An operating system that has a System cheat sheet.
@@ -103,6 +197,15 @@ pub struct KdeMatch {
 pub enum System {
     Windows,
     Kde,
+}
+
+impl fmt::Display for System {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            System::Windows => "Windows",
+            System::Kde => "KDE",
+        })
+    }
 }
 
 /// Colours that replace the ones from Settings while this App is active.
@@ -194,22 +297,51 @@ impl Keys {
     }
 }
 
+impl Match {
+    /// `title` works only together with a key of the same operating system.
+    fn check(&self) -> Result<(), String> {
+        if let Some(windows) = &self.windows
+            && !windows.title.is_empty()
+            && windows.exe.is_empty()
+            && windows.aumid.is_empty()
+        {
+            return Err("`match.windows`: `title` needs `exe` or `aumid`".into());
+        }
+        if let Some(kde) = &self.kde
+            && !kde.title.is_empty()
+            && kde.desktop_file.is_empty()
+            && kde.resource_class.is_empty()
+        {
+            return Err("`match.kde`: `title` needs `desktop_file` or `resource_class`".into());
+        }
+        Ok(())
+    }
+}
+
+/// How well an App Cheat sheet fits a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fit {
+    /// A key of the App matches.
+    Key,
+    /// A key and a part of the title match: wins over [`Fit::Key`].
+    KeyAndTitle,
+}
+
 impl CheatSheet {
-    /// Whether this Cheat sheet is for the App of `window`: any key of the window's
-    /// operating system is equal, ignoring case, and when `title` is given, the
-    /// window title contains one of its parts, ignoring case.
-    pub fn fits(&self, window: &ActiveWindow) -> bool {
-        let Some(matches) = &self.matches else {
-            return false;
+    /// How this Cheat sheet fits the App of `window`, if it does: any key of the
+    /// window's operating system is equal, ignoring case, and when `title` is
+    /// given, the window title contains one of its parts, ignoring case.
+    /// A System cheat sheet fits no window.
+    pub fn fit(&self, window: &ActiveWindow) -> Option<Fit> {
+        let Target::App(matches) = &self.target else {
+            return None;
         };
         let (key_fits, titles) = match &window.keys {
             AppKeys::Kde {
                 desktop_file,
                 resource_class,
             } => {
-                let Some(kde) = &matches.kde else {
-                    return false;
-                };
+                let kde = matches.kde.as_ref()?;
                 (
                     any_equal(&kde.desktop_file, desktop_file)
                         || any_equal(&kde.resource_class, resource_class),
@@ -218,15 +350,24 @@ impl CheatSheet {
             }
         };
         if !key_fits {
-            return false;
+            return None;
         }
         if titles.is_empty() {
-            return true;
+            return Some(Fit::Key);
         }
         let title = window.title.to_lowercase();
         titles
             .iter()
-            .any(|part| title.contains(&part.to_lowercase()))
+            .any(|part| title.contains(&part.0.to_lowercase()))
+            .then_some(Fit::KeyAndTitle)
+    }
+
+    /// The operating system this is the System cheat sheet of, if it is one.
+    pub fn system(&self) -> Option<System> {
+        match self.target {
+            Target::System(system) => Some(system),
+            Target::App(_) => None,
+        }
     }
 }
 
@@ -337,6 +478,16 @@ mod schema {
 
     use super::*;
 
+    /// A Cheat sheet is checked after reading, so its schema is that of the file.
+    impl JsonSchema for CheatSheet {
+        fn schema_name() -> Cow<'static, str> {
+            CheatSheetFile::schema_name()
+        }
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            CheatSheetFile::json_schema(generator)
+        }
+    }
+
     impl JsonSchema for Format {
         fn schema_name() -> Cow<'static, str> {
             "Format".into()
@@ -420,7 +571,10 @@ sections:
     fn the_example_from_the_format_decision_parses() {
         let sheet = parse(VS_CODE).expect("valid");
         assert_eq!(sheet.name, text("Visual Studio Code"));
-        let kde = sheet.matches.unwrap().kde.unwrap();
+        let Target::App(matches) = sheet.target else {
+            panic!("an App Cheat sheet");
+        };
+        let kde = matches.kde.unwrap();
         assert_eq!(kde.desktop_file, ["code", "com.visualstudio.code"]);
         assert_eq!(kde.resource_class, ["Code"]);
         assert_eq!(sheet.colors.highlight, Some(Color([0xff, 0xd2, 0x3f])));
@@ -443,14 +597,13 @@ sections:
             "format: 1\nname: KDE Plasma\nsystem: kde\nsections:\n  - name: Windows\n    shortcuts:\n      - {keys: Meta+Up, title: Maximize}\n",
         )
         .expect("valid");
-        assert_eq!(sheet.system, Some(System::Kde));
-        assert_eq!(sheet.matches, None);
+        assert_eq!(sheet.target, Target::System(System::Kde));
     }
 
     #[test]
     fn per_system_keys_may_leave_a_system_out() {
         let sheet = parse(
-            "format: 1\nname: A\nsections:\n  - name: S\n    shortcuts:\n      - keys: {windows: Win+E}\n        title: Explorer\n",
+            "format: 1\nname: A\nmatch: {kde: {desktop_file: [a]}}\nsections:\n  - name: S\n    shortcuts:\n      - keys: {windows: Win+E}\n        title: Explorer\n",
         )
         .expect("valid");
         let keys = &sheet.sections[0].shortcuts[0].keys;
@@ -560,6 +713,64 @@ sections:
                 panic!("{}\n{example}", e.detail);
             }
         }
+    }
+
+    const SECTIONS: &str =
+        "sections:\n  - name: S\n    shortcuts:\n      - {keys: Ctrl+A, title: All}\n";
+
+    #[test]
+    fn match_and_system_together_are_an_error() {
+        let e = error(&format!(
+            "format: 1\nname: A\nsystem: kde\nmatch:\n  kde:\n    desktop_file: [a]\n{SECTIONS}"
+        ));
+        assert!(
+            e.message.contains("both `match` and `system`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn neither_match_nor_system_is_an_error() {
+        let e = error(&format!("format: 1\nname: A\n{SECTIONS}"));
+        assert!(e.message.contains("`match` or `system`"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_system_cheat_sheet_cannot_have_keys_per_system() {
+        let e = error(
+            "format: 1\nname: A\nsystem: kde\nsections:\n  - name: S\n    shortcuts:\n      - keys: {kde: Meta+Up}\n        title: Maximize\n",
+        );
+        assert!(e.message.contains("plain string"), "{}", e.message);
+    }
+
+    #[test]
+    fn title_without_a_key_of_the_same_system_is_an_error() {
+        let e = error(&format!(
+            "format: 1\nname: A\nmatch:\n  windows:\n    exe: [a.exe]\n  kde:\n    title: [Gmail]\n{SECTIONS}"
+        ));
+        assert!(
+            e.message
+                .contains("`title` needs `desktop_file` or `resource_class`"),
+            "{}",
+            e.message
+        );
+        let e = error(&format!(
+            "format: 1\nname: A\nmatch:\n  windows:\n    exe: []\n    title: [Gmail]\n{SECTIONS}"
+        ));
+        assert!(
+            e.message.contains("`title` needs `exe` or `aumid`"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn an_empty_part_of_the_title_is_an_error() {
+        let e = error(&format!(
+            "format: 1\nname: A\nmatch:\n  kde:\n    desktop_file: [a]\n    title: [\"\"]\n{SECTIONS}"
+        ));
+        assert!(e.message.contains("empty text"), "{}", e.message);
     }
 
     #[test]

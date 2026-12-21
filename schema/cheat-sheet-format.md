@@ -1,6 +1,6 @@
 # Cheat sheet format
 
-A Cheat sheet lists the Shortcuts of one App. Hotkey Overlay shows it while the Peek key is held and that App is active. This document and [`cheat-sheet.schema.json`](cheat-sheet.schema.json) next to it describe the file completely. The schema is the formal definition; this document explains it.
+A Cheat sheet lists the Shortcuts of one App. Hotkey Overlay shows it while the Peek key is held and that App is active. A System cheat sheet lists the Shortcuts of the operating system instead (see [System cheat sheet](#system-cheat-sheet)). This document and [`cheat-sheet.schema.json`](cheat-sheet.schema.json) next to it describe the file completely. The schema is the formal definition; this document explains it.
 
 ## Files
 
@@ -100,7 +100,35 @@ sections:
         title: Compose
 ```
 
-A terminal shows the name of the program only if the program sets the window title: `set title` in Vim, `set -g set-titles on` in tmux.
+A terminal shows the name of the program only if the program sets the window title: `set title` in Vim, `set -g set-titles on` in tmux. A part of the title cannot be empty.
+
+### When several Cheat sheets fit
+
+- A Cheat sheet with `title` wins over one without it, wherever their files are.
+- Among Cheat sheets that fit equally well, the first by path relative to `cheat-sheets/` wins, comparing paths with `/` between folders and ignoring case. The others are ignored for this App: the log warns about each, and the Overlay shows a line such as `cheat-sheets/b.yaml — ignored: cheat-sheets/a.yaml is for the same app` at the top.
+- When no Cheat sheet fits, the Overlay shows `No cheat sheet for <App id>` and the System cheat sheet below it.
+
+## System cheat sheet
+
+A file with `system: kde` or `system: windows` instead of `match` is the System cheat sheet of that operating system. The Overlay shows it while the System peek key is held, while no App is active (the desktop and the panel, `plasmashell`, on KDE Plasma; the desktop, the taskbar, Start, search and the notification centre on Windows), and under the App id of an App without a Cheat sheet.
+
+```yaml
+# yaml-language-server: $schema=../schema/cheat-sheet.schema.json
+format: 1
+name: KDE Plasma
+system: kde
+sections:
+  - name: Windows
+    shortcuts:
+      - keys: Meta+PgUp
+        title: Maximize
+```
+
+- A file has either `match` or `system`, never both.
+- Its `keys` are plain strings: a System cheat sheet belongs to one operating system already.
+- The System cheat sheet for the other operating system is not used, so the same `cheat-sheets/` folder works on both machines.
+- Of two System cheat sheets for one operating system, the first by path wins, as above, and the Overlay shows a line about the other one.
+- Without a valid System cheat sheet for the current operating system, the Overlay shows `No system cheat sheet for KDE` (or `Windows`) at the top. The program does not fall back to a built-in one.
 
 ### `colors`
 

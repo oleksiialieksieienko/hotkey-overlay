@@ -11,14 +11,26 @@ mod cheat_sheet;
 mod library;
 mod render;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
-pub use cheat_sheet::{CheatSheet, Keys, ParseError, System, parse};
-pub use library::{Library, LoadError};
+pub use cheat_sheet::{CheatSheet, Fit, Keys, ParseError, System, Target, parse};
+pub use library::{Found, Library, LoadError, error_line};
 pub use render::{Image, Renderer};
 
-/// Text shown when no window is active.
-pub const NO_APP_TEXT: &str = "No active app";
+/// The System cheat sheets that come with the program, by file name, embedded
+/// so that `install` can copy them into a new configuration folder (not yet done).
+pub const SYSTEM_CHEAT_SHEETS: [(&str, &str); 2] = [
+    (
+        "system-kde.yaml",
+        include_str!("../../../cheat-sheets/system-kde.yaml"),
+    ),
+    (
+        "system-windows.yaml",
+        include_str!("../../../cheat-sheets/system-windows.yaml"),
+    ),
+];
+
 /// Stands for an empty field in the App id.
 const EMPTY_FIELD: &str = "—";
 
@@ -86,6 +98,21 @@ impl AppKeys {
 }
 
 impl ActiveWindow {
+    /// Whether the window belongs to the shell of the operating system: the
+    /// state "no App", in which the Overlay shows the System cheat sheet.
+    /// On KDE this is `plasmashell`, the desktop and the panels.
+    pub fn is_shell(&self) -> bool {
+        match &self.keys {
+            AppKeys::Kde {
+                desktop_file,
+                resource_class,
+            } => {
+                desktop_file.eq_ignore_ascii_case("org.kde.plasmashell")
+                    || resource_class.eq_ignore_ascii_case("plasmashell")
+            }
+        }
+    }
+
     /// The App id as the Overlay shows it: `desktop_file · resource_class · title` on KDE.
     pub fn app_id(&self) -> String {
         let field = |s: &str| {
@@ -114,6 +141,8 @@ impl ActiveWindow {
 pub enum Event {
     PeekPressed,
     PeekReleased,
+    SystemPeekPressed,
+    SystemPeekReleased,
     /// The full current list of monitors, replacing the previous one.
     MonitorsChanged(Vec<Monitor>),
     /// The active window or its title changed; `None` when no window is active.
@@ -140,13 +169,31 @@ pub enum Command {
     Hide,
 }
 
+/// The two keys that show the Overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeekKey {
+    /// Shows the Cheat sheet of the active App.
+    App,
+    /// Shows the System cheat sheet.
+    System,
+}
+
 /// The state machine.
 pub struct Core {
     renderer: Renderer,
+    /// The operating system the program runs on.
+    system: System,
     window: Option<ActiveWindow>,
     library: Library,
-    /// What the Overlay shows for `window` and `library`.
+    /// The keys held down, in the order they were pressed: the last one decides
+    /// what the Overlay shows.
+    held: Vec<PeekKey>,
+    /// What the Overlay shows for the last held key, `window` and `library`;
+    /// with no key held, what the Peek key would show.
     text: String,
+    /// The conflicts between Cheat sheets already logged for the current
+    /// library, so that each is logged once.
+    logged_conflicts: HashSet<String>,
     monitors: Vec<Monitor>,
     visible: bool,
     /// The rendered text and the scale it was rendered at.
@@ -154,40 +201,31 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new() -> Self {
-        Self {
+    /// A core for the operating system `system`, whose System cheat sheet it shows.
+    pub fn new(system: System) -> Self {
+        let mut core = Self {
             renderer: Renderer::new(),
+            system,
             window: None,
             library: Library::default(),
-            text: NO_APP_TEXT.to_owned(),
+            held: Vec::new(),
+            text: String::new(),
+            logged_conflicts: HashSet::new(),
             monitors: Vec::new(),
             visible: false,
             rendered: None,
-        }
+        };
+        core.recompute_text();
+        core
     }
 
     /// Feeds one event in; returns what the platform has to do, if anything.
     pub fn handle(&mut self, event: Event) -> Option<Command> {
         match event {
-            Event::PeekPressed => {
-                if self.visible {
-                    // Key repeat or a lost release: already on screen.
-                    return None;
-                }
-                let Some(frame) = self.frame() else {
-                    log::warn!("Peek key pressed, but no monitor is known yet");
-                    return None;
-                };
-                self.visible = true;
-                Some(Command::Show(frame))
-            }
-            Event::PeekReleased => {
-                if !self.visible {
-                    return None;
-                }
-                self.visible = false;
-                Some(Command::Hide)
-            }
+            Event::PeekPressed => self.press(PeekKey::App),
+            Event::PeekReleased => self.release(PeekKey::App),
+            Event::SystemPeekPressed => self.press(PeekKey::System),
+            Event::SystemPeekReleased => self.release(PeekKey::System),
             Event::MonitorsChanged(monitors) => {
                 log::debug!("Monitors: {monitors:?}");
                 self.monitors = monitors;
@@ -198,42 +236,122 @@ impl Core {
             Event::AppChanged(window) => {
                 log::debug!("Active window: {window:?}");
                 self.window = window;
-                self.refresh_text()
+                self.refresh()
             }
             Event::CheatSheetsLoaded(library) => {
                 self.library = library;
-                self.refresh_text()
+                self.logged_conflicts.clear();
+                self.refresh()
             }
         }
     }
 
-    /// Recomputes the text; while shown, redraws it at once, otherwise on the next press.
-    fn refresh_text(&mut self) -> Option<Command> {
-        let text = self.text();
-        if text == self.text {
+    /// Shows what `key` shows; of two held keys, the one pressed later wins.
+    fn press(&mut self, key: PeekKey) -> Option<Command> {
+        if self.held.last() == Some(&key) {
+            // Key repeat or a lost release: already on screen.
             return None;
         }
-        self.text = text;
-        self.rendered = None;
+        self.held.retain(|k| *k != key);
+        self.held.push(key);
+        let changed = self.recompute_text();
+        if self.visible && !changed {
+            return None;
+        }
+        let Some(frame) = self.frame() else {
+            log::warn!("Peek key pressed, but no monitor is known yet");
+            return None;
+        };
+        self.visible = true;
+        Some(Command::Show(frame))
+    }
+
+    /// Hides the Overlay when no key is held any more, otherwise shows what the
+    /// key still held shows.
+    fn release(&mut self, key: PeekKey) -> Option<Command> {
+        if !self.held.contains(&key) {
+            return None;
+        }
+        self.held.retain(|k| *k != key);
+        if self.held.is_empty() {
+            // Prepare the text of the Peek key; it is rendered on the next press.
+            self.recompute_text();
+            if !self.visible {
+                return None;
+            }
+            self.visible = false;
+            return Some(Command::Hide);
+        }
+        self.refresh()
+    }
+
+    /// Recomputes the text; while shown, redraws it at once, otherwise on the next press.
+    fn refresh(&mut self) -> Option<Command> {
+        if !self.recompute_text() {
+            return None;
+        }
         // Titles can change often; while hidden, render on the next press.
         let frame = if self.visible { self.frame() } else { None };
         self.redraw(frame)
     }
 
-    /// The error line, if any, above the Cheat sheet of the active App, or above
-    /// its App id when no Cheat sheet fits.
-    fn text(&self) -> String {
-        let body = match &self.window {
-            None => NO_APP_TEXT.to_owned(),
-            Some(window) => match self.library.find(window) {
-                Some(sheet) => sheet_text(sheet, window.keys.system()),
-                None => window.app_id(),
-            },
-        };
-        match self.library.error_line() {
-            Some(error) => format!("{error}\n\n{body}"),
-            None => body,
+    /// Recomputes the text for the last held key; returns whether it changed.
+    fn recompute_text(&mut self) -> bool {
+        let key = self.held.last().copied().unwrap_or(PeekKey::App);
+        let (text, conflicts) = self.text(key);
+        for conflict in conflicts {
+            if !self.logged_conflicts.contains(&conflict) {
+                log::warn!("{conflict}");
+                self.logged_conflicts.insert(conflict);
+            }
         }
+        if text == self.text {
+            return false;
+        }
+        self.text = text;
+        self.rendered = None;
+        true
+    }
+
+    /// What `key` shows, top to bottom: the error line, if any; for an App
+    /// without a Cheat sheet, its App id; then its Cheat sheet or the System
+    /// cheat sheet. Also returns the conflicts between Cheat sheets for the App.
+    fn text(&self, key: PeekKey) -> (String, Vec<String>) {
+        let mut errors: Vec<String> = self
+            .library
+            .errors()
+            .iter()
+            .map(|e| e.to_string())
+            .collect();
+        let mut conflicts = Vec::new();
+        let mut app_line = None;
+        let mut body = None;
+        let app = match (key, &self.window) {
+            (PeekKey::App, Some(window)) if !window.is_shell() => Some(window),
+            _ => None,
+        };
+        if let Some(window) = app {
+            let found = self.library.find(window);
+            conflicts = found.conflicts.iter().map(|e| e.to_string()).collect();
+            errors.extend(conflicts.iter().cloned());
+            match found.sheet {
+                Some(sheet) => body = Some(sheet_text(sheet, self.system)),
+                None => app_line = Some(format!("No cheat sheet for {}", window.app_id())),
+            }
+        }
+        if body.is_none() {
+            match self.library.system(self.system) {
+                Some(sheet) => body = Some(sheet_text(sheet, self.system)),
+                // First, so that the count of other problems cannot hide it.
+                None => errors.insert(0, format!("No system cheat sheet for {}", self.system)),
+            }
+        }
+        let parts: Vec<String> = [error_line(errors), app_line, body]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect();
+        (parts.join("\n\n"), conflicts)
     }
 
     /// While the Overlay is shown, replaces it with `frame`, or hides it when there is none.
@@ -302,12 +420,6 @@ fn sheet_text(sheet: &CheatSheet, system: System) -> String {
     sections.join("\n\n")
 }
 
-impl Default for Core {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,7 +434,7 @@ mod tests {
     }
 
     fn core_with_monitor() -> Core {
-        let mut core = Core::new();
+        let mut core = Core::new(System::Kde);
         assert_eq!(
             core.handle(Event::MonitorsChanged(vec![monitor(7, 1920, 1080, 1)])),
             None
@@ -364,7 +476,7 @@ mod tests {
 
     #[test]
     fn press_without_monitors_shows_nothing() {
-        let mut core = Core::new();
+        let mut core = Core::new(System::Kde);
         assert_eq!(core.handle(Event::PeekPressed), None);
         assert_eq!(core.handle(Event::PeekReleased), None);
     }
@@ -388,7 +500,7 @@ mod tests {
 
     #[test]
     fn scaled_monitor_gets_buffer_in_physical_pixels() {
-        let mut core = Core::new();
+        let mut core = Core::new(System::Kde);
         core.handle(Event::MonitorsChanged(vec![monitor(1, 1920, 1080, 2)]));
         let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(frame.scale, 2);
@@ -446,6 +558,11 @@ mod tests {
         Renderer::new().render(text, 1)
     }
 
+    /// The Overlay for an App without a Cheat sheet when there is no System cheat sheet either.
+    fn no_sheet(app_id: &str) -> String {
+        format!("No system cheat sheet for KDE\n\nNo cheat sheet for {app_id}")
+    }
+
     #[test]
     fn press_shows_the_app_id_of_the_active_window() {
         let mut core = core_with_monitor();
@@ -456,7 +573,7 @@ mod tests {
         let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
             *frame.image,
-            rendered("org.kde.konsole · org.kde.konsole · ~ : bash")
+            rendered(&no_sheet("org.kde.konsole · org.kde.konsole · ~ : bash"))
         );
     }
 
@@ -468,18 +585,9 @@ mod tests {
         let frame = shown(core.handle(Event::AppChanged(Some(konsole("~ : vim")))));
         assert_eq!(
             *frame.image,
-            rendered("org.kde.konsole · org.kde.konsole · ~ : vim")
+            rendered(&no_sheet("org.kde.konsole · org.kde.konsole · ~ : vim"))
         );
         assert_eq!(core.handle(Event::PeekReleased), Some(Command::Hide));
-    }
-
-    #[test]
-    fn no_active_window_shows_no_app() {
-        let mut core = core_with_monitor();
-        core.handle(Event::AppChanged(Some(konsole("~ : bash"))));
-        core.handle(Event::AppChanged(None));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered("No active app"));
     }
 
     fn window(desktop_file: &str, resource_class: &str, title: &str) -> ActiveWindow {
@@ -551,7 +659,7 @@ sections:
     fn keys_of_another_system_do_not_match() {
         let mut core = core_with(&[("code.yaml", VS_CODE)], window("Code.exe", "", "t"));
         let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered("Code.exe · — · t"));
+        assert_eq!(*frame.image, rendered(&no_sheet("Code.exe · — · t")));
     }
 
     #[test]
@@ -560,7 +668,7 @@ sections:
         let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
             *frame.image,
-            rendered("org.kde.konsole · org.kde.konsole · ~ : bash")
+            rendered(&no_sheet("org.kde.konsole · org.kde.konsole · ~ : bash"))
         );
     }
 
@@ -586,7 +694,7 @@ sections:
         core.handle(Event::PeekReleased);
         core.handle(Event::AppChanged(Some(window("firefox", "", "News"))));
         let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered("firefox · — · News"));
+        assert_eq!(*frame.image, rendered(&no_sheet("firefox · — · News")));
     }
 
     #[test]
@@ -610,7 +718,9 @@ sections:
         let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
             *frame.image,
-            rendered("cheat-sheets/bad.yaml:1:1 — missing field `name`\n\nx · y · z")
+            rendered(
+                "No system cheat sheet for KDE (+1 more error)\n\nNo cheat sheet for x · y · z"
+            )
         );
     }
 
@@ -633,6 +743,168 @@ sections:
         };
         core.handle(Event::AppChanged(Some(window)));
         let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered("— · steam · —"));
+        assert_eq!(*frame.image, rendered(&no_sheet("— · steam · —")));
+    }
+
+    const KDE_SYSTEM: &str = "format: 1
+name: KDE Plasma
+system: kde
+sections:
+  - name: Windows
+    shortcuts:
+      - {keys: Meta+Up, title: Maximize}
+";
+
+    const KDE_SYSTEM_TEXT: &str = "Windows\n  Meta+Up — Maximize";
+
+    #[test]
+    fn without_a_cheat_sheet_the_app_id_is_shown_above_the_system_cheat_sheet() {
+        let mut core = core_with(
+            &[("code.yaml", VS_CODE), ("kde.yaml", KDE_SYSTEM)],
+            konsole("~ : bash"),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            *frame.image,
+            rendered(&format!(
+                "No cheat sheet for org.kde.konsole · org.kde.konsole · ~ : bash\n\n{KDE_SYSTEM_TEXT}"
+            ))
+        );
+    }
+
+    #[test]
+    fn without_an_active_window_the_system_cheat_sheet_is_shown() {
+        let mut core = core_with(&[("kde.yaml", KDE_SYSTEM)], konsole("~ : bash"));
+        core.handle(Event::AppChanged(None));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+    }
+
+    #[test]
+    fn on_the_desktop_and_the_panel_the_system_cheat_sheet_is_shown_without_the_app_id() {
+        let mut core = core_with(
+            &[("kde.yaml", KDE_SYSTEM)],
+            window("org.kde.plasmashell", "plasmashell", "Desktop — Plasma"),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+    }
+
+    #[test]
+    fn a_cheat_sheet_for_plasmashell_is_not_used() {
+        let shell = "format: 1\nname: Shell\nmatch: {kde: {resource_class: [plasmashell]}}\nsections:\n  - name: S\n    shortcuts:\n      - {keys: A, title: B}\n";
+        let mut core = core_with(
+            &[("kde.yaml", KDE_SYSTEM), ("shell.yaml", shell)],
+            window("", "plasmashell", ""),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+    }
+
+    #[test]
+    fn without_a_system_cheat_sheet_an_error_line_is_shown() {
+        let windows = "format: 1\nname: Windows\nsystem: windows\nsections: []\n";
+        let mut core = core_with(&[("windows.yaml", windows)], konsole(""));
+        core.handle(Event::AppChanged(None));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered("No system cheat sheet for KDE"));
+    }
+
+    #[test]
+    fn the_system_peek_key_shows_the_system_cheat_sheet() {
+        let mut core = core_with(
+            &[("code.yaml", VS_CODE), ("kde.yaml", KDE_SYSTEM)],
+            window("com.visualstudio.code", "", ""),
+        );
+        let frame = shown(core.handle(Event::SystemPeekPressed));
+        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        assert_eq!(core.handle(Event::SystemPeekReleased), Some(Command::Hide));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+    }
+
+    #[test]
+    fn with_both_keys_held_the_one_pressed_later_is_shown() {
+        let mut core = core_with(
+            &[("code.yaml", VS_CODE), ("kde.yaml", KDE_SYSTEM)],
+            window("com.visualstudio.code", "", ""),
+        );
+        shown(core.handle(Event::PeekPressed));
+        let frame = shown(core.handle(Event::SystemPeekPressed));
+        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        // Releasing the later key brings back the one still held.
+        let frame = shown(core.handle(Event::SystemPeekReleased));
+        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+        let frame = shown(core.handle(Event::SystemPeekPressed));
+        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        // Releasing the earlier key keeps the later one.
+        assert_eq!(core.handle(Event::PeekReleased), None);
+        assert_eq!(core.handle(Event::SystemPeekReleased), Some(Command::Hide));
+    }
+
+    #[test]
+    fn a_cheat_sheet_with_title_wins_over_an_earlier_one_without() {
+        let firefox = "format: 1\nname: Firefox\nmatch: {kde: {desktop_file: [firefox]}}\nsections:\n  - name: Tabs\n    shortcuts:\n      - {keys: Ctrl+T, title: New tab}\n";
+        let gmail = "format: 1\nname: Gmail\nmatch: {kde: {desktop_file: [firefox], title: [\" - Gmail\"]}}\nsections:\n  - name: Mail\n    shortcuts:\n      - {keys: C, title: Compose}\n";
+        let mut core = core_with(
+            &[("a-firefox.yaml", firefox), ("z-gmail.yaml", gmail)],
+            window("firefox", "", "Inbox - Gmail"),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(*frame.image, rendered("Mail\n  C — Compose"));
+        let frame = shown(core.handle(Event::AppChanged(Some(window("firefox", "", "News")))));
+        assert_eq!(*frame.image, rendered("Tabs\n  Ctrl+T — New tab"));
+    }
+
+    #[test]
+    fn a_conflict_is_an_error_line_counted_with_the_load_errors() {
+        let mut core = core_with(
+            &[
+                ("a.yaml", VS_CODE),
+                ("b.yaml", VS_CODE),
+                ("bad.yaml", "format: 1\n"),
+                ("kde.yaml", KDE_SYSTEM),
+            ],
+            window("com.visualstudio.code", "", ""),
+        );
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            *frame.image,
+            rendered(&format!(
+                "cheat-sheets/bad.yaml:1:1 — missing field `name` (+1 more error)\n\n{VS_CODE_TEXT}"
+            ))
+        );
+        core.handle(Event::PeekReleased);
+        core.handle(Event::CheatSheetsLoaded(library(&[
+            ("a.yaml", VS_CODE),
+            ("b.yaml", VS_CODE),
+        ])));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            *frame.image,
+            rendered(&format!(
+                "cheat-sheets/b.yaml — ignored: cheat-sheets/a.yaml is for the same app\n\n{VS_CODE_TEXT}"
+            ))
+        );
+    }
+
+    #[test]
+    fn the_system_cheat_sheets_that_come_with_the_program_are_valid() {
+        let library = Library::parse(
+            SYSTEM_CHEAT_SHEETS
+                .map(|(name, text)| (format!("cheat-sheets/{name}"), text.to_owned())),
+        );
+        assert_eq!(library.errors(), []);
+        for system in [System::Kde, System::Windows] {
+            let sheet = library.system(system).expect("a System cheat sheet");
+            assert!(
+                sheet
+                    .sections
+                    .iter()
+                    .map(|s| s.shortcuts.len())
+                    .sum::<usize>()
+                    > 1
+            );
+        }
     }
 }

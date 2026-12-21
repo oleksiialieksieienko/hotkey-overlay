@@ -35,7 +35,7 @@
       }
     },
     "system": {
-      "description": "Makes this file the System cheat sheet of one operating system instead of\na Cheat sheet for an App. A file has either `match` or `system`.",
+      "description": "Makes this file the System cheat sheet of one operating system instead of\na Cheat sheet for an App. A file has either `match` or `system`. Its\n`keys` are plain strings.",
       "anyOf": [
         {
           "$ref": "#/$defs/System"
@@ -47,11 +47,47 @@
     }
   },
   "additionalProperties": false,
+  "if": {
+    "required": [
+      "system"
+    ]
+  },
+  "oneOf": [
+    {
+      "required": [
+        "match"
+      ]
+    },
+    {
+      "required": [
+        "system"
+      ]
+    }
+  ],
   "required": [
     "format",
     "name",
     "sections"
   ],
+  "then": {
+    "properties": {
+      "sections": {
+        "items": {
+          "properties": {
+            "shortcuts": {
+              "items": {
+                "properties": {
+                  "keys": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "$defs": {
     "Color": {
       "type": "string",
@@ -123,13 +159,46 @@
         "title": {
           "description": "Parts of the window title, ignoring case. Works only together with\n`desktop_file` or `resource_class`: the Cheat sheet then fits when a key\nand a part of the title both match, and wins over a Cheat sheet without\n`title`.",
           "type": "array",
-          "default": [],
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/Text"
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "title": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "properties": {
+              "desktop_file": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "desktop_file"
+            ]
+          },
+          {
+            "properties": {
+              "resource_class": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "resource_class"
+            ]
+          }
+        ]
+      }
     },
     "Keys": {
       "anyOf": [
@@ -289,13 +358,46 @@
         "title": {
           "description": "Parts of the window title, ignoring case. Works only together with\n`exe` or `aumid`: the Cheat sheet then fits when a key and a part of the\ntitle both match, and wins over a Cheat sheet without `title`.",
           "type": "array",
-          "default": [],
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/Text"
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "title": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "properties": {
+              "exe": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "exe"
+            ]
+          },
+          {
+            "properties": {
+              "aumid": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "aumid"
+            ]
+          }
+        ]
+      }
     }
   }
 }

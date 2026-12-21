@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::ActiveWindow;
-use crate::cheat_sheet::{self, CheatSheet};
+use crate::cheat_sheet::{self, CheatSheet, Fit, System};
 
 /// The folder of Cheat sheets inside the configuration folder.
 const CHEAT_SHEETS: &str = "cheat-sheets";
@@ -32,13 +32,33 @@ impl fmt::Display for LoadError {
     }
 }
 
-/// The valid Cheat sheets of the configuration folder, ordered by path, and the
-/// problems with the other files.
+/// A valid Cheat sheet and its path relative to the configuration folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    /// Relative to the configuration folder, with `/` as the separator.
+    path: String,
+    sheet: CheatSheet,
+}
+
+/// The valid Cheat sheets of the configuration folder and the problems with
+/// the other files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Library {
-    /// Ordered by path relative to `cheat-sheets/`, ignoring case.
-    sheets: Vec<CheatSheet>,
+    /// App Cheat sheets, ordered by path relative to `cheat-sheets/`, ignoring case.
+    apps: Vec<Entry>,
+    /// The System cheat sheet of each operating system that has one.
+    systems: Vec<Entry>,
+    /// Ordered by path, ignoring case.
     errors: Vec<LoadError>,
+}
+
+/// The Cheat sheet for a window, and the other Cheat sheets that fit it just as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found<'a> {
+    /// The Cheat sheet to show, if any fits.
+    pub sheet: Option<&'a CheatSheet>,
+    /// One problem for each Cheat sheet ignored in favour of `sheet`.
+    pub conflicts: Vec<LoadError>,
 }
 
 impl Library {
@@ -83,17 +103,15 @@ impl Library {
     }
 
     /// Builds the library from the texts of Cheat sheet files, each with its path
-    /// relative to the configuration folder.
+    /// relative to the configuration folder. Of two System cheat sheets for one
+    /// operating system, the first by path is used and the other is a problem.
     pub(crate) fn parse(files: impl IntoIterator<Item = (String, String)>) -> Self {
         let mut files: Vec<_> = files.into_iter().collect();
         files.sort_by_cached_key(|(path, _)| path.to_lowercase());
         let mut library = Self::default();
         for (path, text) in files {
-            match cheat_sheet::parse(&text) {
-                Ok(sheet) => {
-                    log::debug!("Loaded {path}");
-                    library.sheets.push(sheet);
-                }
+            let sheet = match cheat_sheet::parse(&text) {
+                Ok(sheet) => sheet,
                 Err(e) => {
                     log::warn!("Skipping {path}: {}", e.detail);
                     library.errors.push(LoadError {
@@ -101,33 +119,95 @@ impl Library {
                         location: e.location,
                         message: e.message,
                     });
+                    continue;
                 }
+            };
+            log::debug!("Loaded {path}");
+            let Some(system) = sheet.system() else {
+                library.apps.push(Entry { path, sheet });
+                continue;
+            };
+            match library
+                .systems
+                .iter()
+                .find(|e| e.sheet.system() == Some(system))
+            {
+                Some(used) => {
+                    let error = LoadError {
+                        path,
+                        location: None,
+                        message: format!(
+                            "ignored: {} is the system cheat sheet for {system}",
+                            used.path
+                        ),
+                    };
+                    log::warn!("{error}");
+                    library.errors.push(error);
+                }
+                None => library.systems.push(Entry { path, sheet }),
             }
         }
         library
     }
 
-    /// The Cheat sheet for the active window: the first, by path, whose keys for
-    /// the window's operating system match.
-    pub fn find(&self, window: &ActiveWindow) -> Option<&CheatSheet> {
-        self.sheets.iter().find(|sheet| sheet.fits(window))
+    /// The Cheat sheet for the active window: of those that fit, the ones with
+    /// `title` win over the others, and among them the first by path wins. The
+    /// others that fit just as well are conflicts.
+    pub fn find(&self, window: &ActiveWindow) -> Found<'_> {
+        let fits: Vec<(Fit, &Entry)> = self
+            .apps
+            .iter()
+            .filter_map(|entry| Some((entry.sheet.fit(window)?, entry)))
+            .collect();
+        let Some(best) = fits.iter().map(|(fit, _)| *fit).max() else {
+            return Found {
+                sheet: None,
+                conflicts: Vec::new(),
+            };
+        };
+        let mut winners = fits.iter().filter(|(fit, _)| *fit == best).map(|(_, e)| e);
+        let used = winners.next().expect("the best fit is one of the fits");
+        Found {
+            sheet: Some(&used.sheet),
+            conflicts: winners
+                .map(|entry| LoadError {
+                    path: entry.path.clone(),
+                    location: None,
+                    message: format!("ignored: {} is for the same app", used.path),
+                })
+                .collect(),
+        }
     }
 
-    /// The valid Cheat sheets, ordered by path relative to `cheat-sheets/`, ignoring case.
-    pub fn sheets(&self) -> impl Iterator<Item = &CheatSheet> {
-        self.sheets.iter()
+    /// The System cheat sheet of `system`, if there is a valid one.
+    pub fn system(&self, system: System) -> Option<&CheatSheet> {
+        self.systems
+            .iter()
+            .find(|entry| entry.sheet.system() == Some(system))
+            .map(|entry| &entry.sheet)
     }
 
-    /// The line the Overlay shows at the top while files have problems: the first
-    /// problem and how many others there are.
-    pub fn error_line(&self) -> Option<String> {
-        let first = self.errors.first()?;
-        Some(match self.errors.len() - 1 {
-            0 => first.to_string(),
-            1 => format!("{first} (+1 more error)"),
-            more => format!("{first} (+{more} more errors)"),
-        })
+    /// The App Cheat sheets, ordered by path relative to `cheat-sheets/`, ignoring case.
+    pub fn apps(&self) -> impl Iterator<Item = &CheatSheet> {
+        self.apps.iter().map(|entry| &entry.sheet)
     }
+
+    /// The problems with the files, ordered by path.
+    pub fn errors(&self) -> &[LoadError] {
+        &self.errors
+    }
+}
+
+/// The line the Overlay shows at the top while there are problems: the first
+/// problem and how many others there are.
+pub fn error_line<E: fmt::Display>(errors: impl IntoIterator<Item = E>) -> Option<String> {
+    let mut errors = errors.into_iter();
+    let first = errors.next()?;
+    Some(match errors.count() {
+        0 => first.to_string(),
+        1 => format!("{first} (+1 more error)"),
+        more => format!("{first} (+{more} more errors)"),
+    })
 }
 
 /// Collects the `*.yaml` files under `dir`, whose path relative to the
@@ -204,7 +284,137 @@ mod tests {
     }
 
     fn names(library: &Library) -> Vec<&str> {
-        library.sheets().map(|s| s.name.0.as_str()).collect()
+        library.apps().map(|s| s.name.0.as_str()).collect()
+    }
+
+    fn parsed(files: &[(&str, &str)]) -> Library {
+        Library::parse(
+            files
+                .iter()
+                .map(|(path, text)| (format!("cheat-sheets/{path}"), text.to_string())),
+        )
+    }
+
+    fn app(name: &str, kde: &str) -> String {
+        format!(
+            "format: 1\nname: {name}\nmatch:\n  kde:\n{kde}\nsections:\n  - name: S\n    shortcuts:\n      - {{keys: Ctrl+A, title: All}}\n"
+        )
+    }
+
+    fn system(name: &str, system: &str) -> String {
+        format!(
+            "format: 1\nname: {name}\nsystem: {system}\nsections:\n  - name: S\n    shortcuts:\n      - {{keys: Meta, title: Menu}}\n"
+        )
+    }
+
+    fn firefox(title: &str) -> ActiveWindow {
+        ActiveWindow {
+            keys: crate::AppKeys::Kde {
+                desktop_file: "firefox".into(),
+                resource_class: "firefox".into(),
+            },
+            title: title.into(),
+            geometry: crate::WindowGeometry {
+                monitor: None,
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+        }
+    }
+
+    fn found<'a>(library: &'a Library, window: &ActiveWindow) -> (Option<&'a str>, Vec<String>) {
+        let found = library.find(window);
+        (
+            found.sheet.map(|s| s.name.0.as_str()),
+            found.conflicts.iter().map(|e| e.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn a_cheat_sheet_with_title_wins_over_one_without() {
+        let library = parsed(&[
+            (
+                "a-firefox.yaml",
+                &app("Firefox", "    desktop_file: [firefox]"),
+            ),
+            (
+                "z-gmail.yaml",
+                &app(
+                    "Gmail",
+                    "    desktop_file: [firefox]\n    title: [\" - Gmail\"]",
+                ),
+            ),
+        ]);
+        assert_eq!(
+            found(&library, &firefox("Inbox - Gmail")),
+            (Some("Gmail"), vec![])
+        );
+        assert_eq!(found(&library, &firefox("News")), (Some("Firefox"), vec![]));
+    }
+
+    #[test]
+    fn among_equally_specific_the_first_path_wins_and_the_rest_conflict() {
+        let library = parsed(&[
+            ("b.yaml", &app("B", "    resource_class: [Firefox]")),
+            ("apps/A.yaml", &app("A", "    desktop_file: [firefox]")),
+            ("c.yaml", &app("C", "    desktop_file: [chromium]")),
+        ]);
+        assert_eq!(
+            found(&library, &firefox("x")),
+            (
+                Some("A"),
+                vec![
+                    "cheat-sheets/b.yaml — ignored: cheat-sheets/apps/A.yaml is for the same app"
+                        .to_owned()
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn less_specific_cheat_sheets_lose_without_a_conflict() {
+        let library = parsed(&[
+            ("a.yaml", &app("A", "    desktop_file: [firefox]")),
+            ("b.yaml", &app("B", "    desktop_file: [firefox]")),
+            (
+                "c.yaml",
+                &app("C", "    desktop_file: [firefox]\n    title: [mail]"),
+            ),
+        ]);
+        assert_eq!(found(&library, &firefox("Mail")), (Some("C"), vec![]));
+    }
+
+    #[test]
+    fn the_first_system_cheat_sheet_of_a_system_wins_and_the_rest_conflict() {
+        let library = parsed(&[
+            ("system/kde.yaml", &system("KDE 2", "kde")),
+            ("kde.yaml", &system("KDE 1", "kde")),
+            ("windows.yaml", &system("Windows", "windows")),
+        ]);
+        assert_eq!(
+            library.system(System::Kde).map(|s| s.name.0.as_str()),
+            Some("KDE 1")
+        );
+        assert_eq!(
+            library.system(System::Windows).map(|s| s.name.0.as_str()),
+            Some("Windows")
+        );
+        let errors: Vec<String> = library.errors().iter().map(|e| e.to_string()).collect();
+        assert_eq!(
+            errors,
+            [
+                "cheat-sheets/system/kde.yaml — ignored: cheat-sheets/kde.yaml is the system cheat sheet for KDE"
+            ]
+        );
+        assert_eq!(found(&library, &firefox("x")), (None, vec![]));
+    }
+
+    #[test]
+    fn without_a_system_cheat_sheet_there_is_none() {
+        let library = parsed(&[("windows.yaml", &system("Windows", "windows"))]);
+        assert!(library.system(System::Kde).is_none());
     }
 
     #[test]
@@ -212,7 +422,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::load(dir.path());
         assert_eq!(names(&library), Vec::<&str>::new());
-        assert_eq!(library.error_line(), None);
+        assert_eq!(error_line(library.errors()), None);
     }
 
     #[test]
@@ -225,7 +435,7 @@ mod tests {
         write(dir.path(), "other.yaml", &sheet("e"));
         let library = Library::load(dir.path());
         assert_eq!(names(&library), ["a", "b"]);
-        assert_eq!(library.error_line(), None);
+        assert_eq!(error_line(library.errors()), None);
     }
 
     #[test]
@@ -240,7 +450,7 @@ mod tests {
         let library = Library::load(dir.path());
         assert_eq!(names(&library), ["good"]);
         assert_eq!(
-            library.error_line().as_deref(),
+            error_line(library.errors()).as_deref(),
             Some(
                 "cheat-sheets/apps/bad.yaml:5:5 — unknown field `colour`, expected `name` or `shortcuts`"
             )
@@ -259,15 +469,17 @@ mod tests {
         write(dir.path(), "cheat-sheets/c.yaml", "format: 1\n");
         let library = Library::load(dir.path());
         assert_eq!(
-            library.error_line().as_deref(),
+            error_line(library.errors()).as_deref(),
             Some("cheat-sheets/a.yaml:1:9 — unsupported format 2, expected 1 (+2 more errors)")
         );
         write(dir.path(), "cheat-sheets/c.yaml", &sheet("c"));
         let library = Library::load(dir.path());
         assert!(
-            library.error_line().unwrap().ends_with("(+1 more error)"),
+            error_line(library.errors())
+                .unwrap()
+                .ends_with("(+1 more error)"),
             "{:?}",
-            library.error_line()
+            error_line(library.errors())
         );
     }
 
@@ -277,7 +489,7 @@ mod tests {
         fs::create_dir(dir.path().join("cheat-sheets")).unwrap();
         fs::write(dir.path().join("cheat-sheets/x.yaml"), [0xff, 0xfe, 0x00]).unwrap();
         let library = Library::load(dir.path());
-        let line = library.error_line().unwrap();
+        let line = error_line(library.errors()).unwrap();
         assert!(line.starts_with("cheat-sheets/x.yaml — "), "{line}");
     }
 }

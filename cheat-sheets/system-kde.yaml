@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../schema/cheat-sheet.schema.json
+# System cheat sheet of KDE Plasma: shown by the System peek key, on the desktop
+# and the panel, and under the App id when an App has no Cheat sheet.
+# A skeleton for now; the real content comes later.
+format: 1
+name: KDE Plasma
+system: kde
+sections:
+  - name: Windows
+    shortcuts:
+      - keys: Meta+PgUp
+        title: Maximize
+      - keys: Alt+F4
+        title: Close window
+      - keys: Meta+W
+        title: Overview
+  - name: Desktop
+    shortcuts:
+      - keys: Alt+Space
+        title: KRunner
+      - keys: Meta+L
+        title: Lock screen

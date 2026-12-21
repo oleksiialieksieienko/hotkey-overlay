@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../schema/cheat-sheet.schema.json
+# System cheat sheet of Windows: shown by the System peek key, on the desktop
+# and the taskbar, and under the App id when an App has no Cheat sheet.
+# A skeleton for now; the real content comes later.
+format: 1
+name: Windows
+system: windows
+sections:
+  - name: Windows
+    shortcuts:
+      - keys: Win+Up
+        title: Maximize
+      - keys: Alt+F4
+        title: Close window
+      - keys: Win+Tab
+        title: Task view
+  - name: Desktop
+    shortcuts:
+      - keys: Win+E
+        title: File Explorer
+      - keys: Win+L
+        title: Lock screen
