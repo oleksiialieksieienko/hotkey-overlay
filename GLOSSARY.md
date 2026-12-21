@@ -36,6 +36,10 @@ _Avoid_: system hotkey
 A personal mark on a Shortcut saying "this one interests me right now", which makes the Overlay emphasise it.
 _Avoid_: favourite, pin, star
 
+**Settings** (налаштування):
+One person's own preferences: the Peek key and System peek key, whether toggling is allowed, and the overall look of the Overlay; kept apart from Cheat sheets, which are meant to be shared.
+_Avoid_: config, preferences, profile
+
 **Overlay**:
 The borderless, backgroundless text drawn on top of the screen while a Peek key is held or toggled on.
 _Avoid_: popup, window, HUD
