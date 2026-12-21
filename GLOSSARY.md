@@ -5,8 +5,12 @@ A text-only overlay that shows keyboard shortcuts for the app you are working in
 ## Language
 
 **App** (застосунок):
-The program you are currently working in, whose Cheat sheet the Overlay shows.
+The program you are currently working in, whose Cheat sheet the Overlay shows. The desktop, the taskbar or panel, and the Windows Start menu, search and notification centre are not an App.
 _Avoid_: application window, program, tool
+
+**App id** (ідентифікатор App):
+What the Overlay knows about the active window and matches against Cheat sheets; shown above the System cheat sheet when no Cheat sheet fits.
+_Avoid_: window class, process name
 
 **Shortcut** (сполучення):
 One key combination together with a short description of the action it triggers in an App or in the OS, and optionally a long description of one or two sentences.
