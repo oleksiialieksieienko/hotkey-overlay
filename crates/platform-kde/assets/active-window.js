@@ -1,6 +1,6 @@
 // Reports the active window to Hotkey Overlay over D-Bus: once at start and
 // again on every change of the active window, its title, desktop file, output
-// or geometry (maximizing and full screen change the geometry too).
+// or geometry, and on maximizing, restoring or going full screen.
 // Event-driven, no polling. The program writes this file with the placeholders
 // filled in and loads it through org.kde.kwin.Scripting.loadScript.
 
@@ -52,6 +52,9 @@ const REPORTING_SIGNALS = [
     "desktopFileNameChanged",
     "outputChanged",
     "interactiveMoveResizeFinished",
+    // Restoring changes the geometry before maximizeMode: report again after it.
+    "maximizedChanged",
+    "fullScreenChanged",
 ];
 
 let watched = null;
