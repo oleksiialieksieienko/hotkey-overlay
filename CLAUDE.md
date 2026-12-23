@@ -13,3 +13,7 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Branches
+
+Work on `dev`; `main` only gets the pull request `dev` → `main`, and every merge is a release. Push `main` and `dev` only, never `--all`: the other local branches hold history that must not be published. See `.scratch/release-pipeline/spec.md`.

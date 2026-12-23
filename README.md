@@ -11,12 +11,13 @@ Hotkey Overlay runs on KDE Plasma 6.8 or later on Wayland, with xdg-desktop-port
 
 ## Install on KDE Plasma
 
-You need a recent stable [Rust](https://rustup.rs) toolchain. Root is not needed. In the folder of this repository:
+In a terminal inside your Plasma session, on x86_64:
 
 ```sh
-cargo build --release
-target/release/hotkey-overlay install
+curl -fsSL https://github.com/oleksiialieksieienko/hotkey-overlay/releases/latest/download/install.sh | sh
 ```
+
+[The script](install.sh) downloads the latest release to a temporary folder, checks it, runs its `install` command and removes the temporary folder. Root is not needed.
 
 The first time, KDE Plasma asks about the two keys: accept ScrollLock and Pause, or set others. `install` then prints the keys that are bound, starts the program, and prints the command that shows its log. From now on the program starts with every session; to stop that, turn it off in System Settings → Autostart.
 
@@ -33,12 +34,22 @@ Now hold the System peek key to see the System cheat sheet.
 
 ### Update
 
-Build the new version and run `install` again. It replaces the running copy and keeps your keys, Settings and Cheat sheets.
+Run the same command again. It replaces the running copy and keeps your keys, Settings and Cheat sheets.
 
 It never changes files in `cheat-sheets/`, so a newer System cheat sheet does not arrive by itself. To take it, replacing your own changes to that file:
 
 ```sh
-cp cheat-sheets/system-kde.yaml ~/.config/hotkey-overlay/cheat-sheets/
+curl -fsSL -o ~/.config/hotkey-overlay/cheat-sheets/system-kde.yaml \
+  https://raw.githubusercontent.com/oleksiialieksieienko/hotkey-overlay/main/cheat-sheets/system-kde.yaml
+```
+
+### Build it yourself
+
+You need a recent stable [Rust](https://rustup.rs) toolchain. In the folder of this repository:
+
+```sh
+cargo build --release
+target/release/hotkey-overlay install
 ```
 
 ### Other commands
@@ -140,3 +151,13 @@ The log is in the journal:
 ```sh
 journalctl --user --unit 'app-io.github.oleksiialieksieienko.HotkeyOverlay@*'
 ```
+
+## Development
+
+- Work goes to `dev`. CI checks every push: formatting, Clippy, tests and the release build.
+- Try the Overlay by hand from a local build before a release: CI cannot.
+- To release, raise `version` in `Cargo.toml` on `dev` and open a pull request from `dev` to `main`. Merge it with a merge commit: CI then tags the version and publishes it as a GitHub release.
+
+## License
+
+[MIT](LICENSE). The Inter font is under the [SIL Open Font License](crates/core/assets/fonts/Inter-LICENSE.txt).
