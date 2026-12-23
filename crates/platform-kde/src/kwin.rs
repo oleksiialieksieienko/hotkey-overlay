@@ -13,13 +13,12 @@ use calloop::channel::Sender;
 use hotkey_overlay_core::{ActiveWindow, AppKeys, MonitorId, WindowGeometry};
 use serde::Deserialize;
 
-use crate::PORTAL_APP_ID;
+use crate::{OBJECT_PATH, PORTAL_APP_ID};
 
 const SCRIPT: &str = include_str!("../assets/active-window.js");
 const SCRIPT_FILE: &str = "active-window.js";
 /// The name KWin knows the script by; only one script per name can be loaded.
 const PLUGIN_NAME: &str = PORTAL_APP_ID;
-const OBJECT_PATH: &str = "/io/github/oleksiialieksieienko/HotkeyOverlay";
 /// Must match the `#[zbus::interface]` name below.
 const INTERFACE: &str = "io.github.oleksiialieksieienko.HotkeyOverlay.ActiveWindow";
 

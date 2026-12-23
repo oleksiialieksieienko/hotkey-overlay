@@ -7,6 +7,7 @@
 
 mod config_watch;
 mod install;
+mod instance;
 mod kwin;
 mod portal;
 mod screen_lock;
@@ -23,7 +24,7 @@ use calloop_wayland_source::WaylandSource;
 use hotkey_overlay_core::{ConfigFolder, Core, Event};
 use smithay_client_toolkit::reexports::client::{Connection, globals::registry_queue_init};
 
-pub use install::install;
+pub use install::{install, quit, uninstall};
 use kwin::{KwinEvent, KwinScript};
 use portal::PortalEvent;
 use wayland::State;
@@ -32,33 +33,61 @@ use wayland::State;
 /// a `.desktop` file with this name must exist.
 pub const PORTAL_APP_ID: &str = "io.github.oleksiialieksieienko.HotkeyOverlay";
 
+/// Where this program serves its D-Bus interfaces: the one the KWin script
+/// calls, and `Quit`.
+const OBJECT_PATH: &str = "/io/github/oleksiialieksieienko/HotkeyOverlay";
+
 type Error = Box<dyn std::error::Error>;
 
 /// The configuration folder: `$XDG_CONFIG_HOME/hotkey-overlay`, by default
 /// `~/.config/hotkey-overlay`.
 pub fn config_dir() -> Result<std::path::PathBuf, Error> {
+    Ok(config_home()?.join("hotkey-overlay"))
+}
+
+/// `$XDG_CONFIG_HOME`, by default `~/.config`.
+fn config_home() -> Result<std::path::PathBuf, Error> {
     use std::path::{Path, PathBuf};
-    let config_home = match std::env::var_os("XDG_CONFIG_HOME")
+    match std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|d| d.is_absolute())
     {
-        Some(dir) => dir,
+        Some(dir) => Ok(dir),
         None => std::env::var_os("HOME")
             .filter(|h| Path::new(h).is_absolute())
             .map(|h| PathBuf::from(h).join(".config"))
-            .ok_or("HOME is not set to an absolute path")?,
-    };
-    Ok(config_home.join("hotkey-overlay"))
+            .ok_or_else(|| "HOME is not set to an absolute path".into()),
+    }
 }
 
 /// How long exiting waits for the KWin script to finish loading, to unload it.
 const KWIN_LOAD_WAIT: Duration = Duration::from_secs(1);
 
-/// Runs until SIGINT or SIGTERM, or until a fatal error. `core` has already
+/// Runs until SIGINT, SIGTERM or `Quit` on D-Bus, or until a fatal error;
+/// first asks the instance already running to quit. `core` has already
 /// been fed what `config` read; it is fed again after every change in the folder.
 pub fn run(core: Core, config: ConfigFolder) -> Result<(), Error> {
     // First, before any thread starts: threads inherit the blocked signals.
     let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?;
+
+    // Before KWin and the portal: the old instance unloads its KWin script by
+    // the same name as ours, and holds the name until it has.
+    let (quit_sender, quits) = channel::channel::<()>();
+    let instance = zbus::block_on(async {
+        let connection = zbus::Connection::session().await?;
+        let on_quit = move || {
+            let _ = quit_sender.send(());
+        };
+        instance::take_over(
+            &connection,
+            instance::BUS_NAME,
+            on_quit,
+            instance::QUIT_WAIT,
+        )
+        .await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(connection)
+    })
+    .map_err(|e| format!("Cannot take the place of the running instance: {e}"))?;
 
     let connection = Connection::connect_to_env()
         .map_err(|e| format!("Cannot connect to the Wayland compositor: {e}"))?;
@@ -138,6 +167,14 @@ pub fn run(core: Core, config: ConfigFolder) -> Result<(), Error> {
         .map_err(|e| format!("Cannot listen to KWin: {}", e.error))?;
 
     handle
+        .insert_source(quits, |event, _, state: &mut State| {
+            if let channel::Event::Msg(()) = event {
+                state.quit = true;
+            }
+        })
+        .map_err(|e| format!("Cannot listen to Quit: {}", e.error))?;
+
+    handle
         .insert_source(signals, |signal, _, state: &mut State| {
             log::debug!("{:?}: exiting", signal.signal());
             state.quit = true;
@@ -167,5 +204,10 @@ pub fn run(core: Core, config: ConfigFolder) -> Result<(), Error> {
     if let KwinScript::Running(script) = std::mem::replace(&mut state.kwin, KwinScript::Stopped) {
         script.unload();
     }
+    // Free the surface and the portal session, and only then the name, which
+    // tells a new instance that this one is gone.
+    drop(event_loop);
+    drop(state);
+    drop(instance);
     result
 }

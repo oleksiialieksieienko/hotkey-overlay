@@ -1,6 +1,8 @@
 //! `hotkey-overlay install`: copies this binary to `~/.local/bin`, writes its
 //! `.desktop` file (the portal needs it, and it puts the program in the menu
-//! and KRunner) and starts the installed copy.
+//! and KRunner) and the same one in `~/.config/autostart`, and starts the
+//! installed copy, once the running instance has stopped. Also `uninstall`
+//! and `quit`: the commands that act on the installed program.
 
 use std::{
     fs,
@@ -10,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{Error, PORTAL_APP_ID};
+use crate::{Error, PORTAL_APP_ID, instance};
 
 /// The `.desktop` file, with `@EXEC@` in place of the command line.
 const DESKTOP_TEMPLATE: &str =
@@ -22,6 +24,8 @@ struct Paths {
     binary: PathBuf,
     /// Normally `~/.local/share/applications/<app id>.desktop`.
     desktop_file: PathBuf,
+    /// Normally `~/.config/autostart/<app id>.desktop`.
+    autostart_file: PathBuf,
 }
 
 /// Installs the running binary for this user and starts the installed copy,
@@ -29,14 +33,50 @@ struct Paths {
 pub fn install() -> Result<(), Error> {
     let paths = Paths::for_user()?;
     // The running file itself, even if the build has replaced it since.
+    stop()?;
     install_files(Path::new("/proc/self/exe"), &paths)?;
     println!("Installed {}", paths.binary.display());
     println!("Wrote {}", paths.desktop_file.display());
+    println!("Wrote {}", paths.autostart_file.display());
     start(&paths.binary)
 }
 
+/// Stops the running instance and removes the binary and both `.desktop`
+/// files, reporting each step on stdout. Settings, Cheat sheets and the key
+/// bindings stay.
+pub fn uninstall() -> Result<(), Error> {
+    let paths = Paths::for_user()?;
+    stop()?;
+    let removed = uninstall_files(&paths)?;
+    for file in &removed {
+        println!("Removed {}", file.display());
+    }
+    if removed.is_empty() {
+        println!("Hotkey Overlay was not installed");
+    }
+    Ok(())
+}
+
+/// Asks the running instance to quit and reports on stdout whether one ran.
+pub fn quit() -> Result<(), Error> {
+    if !stop()? {
+        println!("Hotkey Overlay is not running");
+    }
+    Ok(())
+}
+
+/// [`instance::stop`], reporting on stdout when it stopped one.
+fn stop() -> Result<bool, Error> {
+    let stopped = instance::stop()
+        .map_err(|e| -> Error { format!("Cannot stop Hotkey Overlay: {e}").into() })?;
+    if stopped {
+        println!("Stopped the running Hotkey Overlay");
+    }
+    Ok(stopped)
+}
+
 impl Paths {
-    /// `~/.local/bin` and `$XDG_DATA_HOME/applications`.
+    /// `~/.local/bin`, `$XDG_DATA_HOME/applications` and `$XDG_CONFIG_HOME/autostart`.
     fn for_user() -> Result<Self, Error> {
         let home = std::env::var_os("HOME")
             .filter(|h| Path::new(h).is_absolute())
@@ -49,6 +89,8 @@ impl Paths {
         Ok(Self {
             binary: home.join(".local/bin/hotkey-overlay"),
             desktop_file: data_home.join(format!("applications/{PORTAL_APP_ID}.desktop")),
+            autostart_file: crate::config_home()?
+                .join(format!("autostart/{PORTAL_APP_ID}.desktop")),
         })
     }
 }
@@ -84,7 +126,8 @@ fn start(binary: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Puts `source` at `paths.binary` and writes the `.desktop` file that starts it.
+/// Puts `source` at `paths.binary` and writes the `.desktop` files that start
+/// it: one for the menu and the portal, one for autostart.
 fn install_files(source: &Path, paths: &Paths) -> Result<(), Error> {
     // Copying to a new file also covers installing from `paths.binary` itself.
     replace_file(&paths.binary, |temp| {
@@ -99,9 +142,25 @@ fn install_files(source: &Path, paths: &Paths) -> Result<(), Error> {
         )
     })?;
     let entry = desktop_entry(&paths.binary);
-    replace_file(&paths.desktop_file, |temp| fs::write(temp, &entry))
-        .map_err(|e| format!("Cannot write {}: {e}", paths.desktop_file.display()))?;
+    for file in [&paths.desktop_file, &paths.autostart_file] {
+        replace_file(file, |temp| fs::write(temp, &entry))
+            .map_err(|e| format!("Cannot write {}: {e}", file.display()))?;
+    }
     Ok(())
+}
+
+/// Removes what [`install_files`] put in place and returns the files that
+/// were there; files already gone are no error.
+fn uninstall_files(paths: &Paths) -> Result<Vec<PathBuf>, Error> {
+    let mut removed = Vec::new();
+    for file in [&paths.binary, &paths.desktop_file, &paths.autostart_file] {
+        match fs::remove_file(file) {
+            Ok(()) => removed.push(file.clone()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot remove {}: {e}", file.display()).into()),
+        }
+    }
+    Ok(removed)
 }
 
 /// The `.desktop` file that starts `binary`.
@@ -179,6 +238,7 @@ mod tests {
         Paths {
             binary: home.join(".local/bin/hotkey-overlay"),
             desktop_file: home.join(format!(".local/share/applications/{PORTAL_APP_ID}.desktop")),
+            autostart_file: home.join(format!(".config/autostart/{PORTAL_APP_ID}.desktop")),
         }
     }
 
@@ -203,6 +263,9 @@ mod tests {
         assert!(entry.starts_with("[Desktop Entry]\n"), "{entry}");
         assert!(entry.contains(&exec), "{entry}");
         assert!(entry.contains("Name=Hotkey Overlay\n"), "{entry}");
+        let autostart = std::fs::read_to_string(&paths.autostart_file).unwrap();
+        assert!(autostart.starts_with("[Desktop Entry]\n"), "{autostart}");
+        assert!(autostart.contains(&exec), "{autostart}");
     }
 
     #[test]
@@ -211,10 +274,19 @@ mod tests {
         let paths = paths_in(&home.0);
         std::fs::create_dir_all(paths.binary.parent().unwrap()).unwrap();
         std::fs::copy("/usr/bin/sleep", &paths.binary).unwrap();
-        let mut running = std::process::Command::new(&paths.binary)
-            .arg("30")
-            .spawn()
-            .unwrap();
+        // A fork in another test thread can briefly inherit the descriptor the
+        // copy wrote through, and exec fails with ETXTBSY until it closes.
+        let mut running = (0..50)
+            .find_map(
+                |_| match std::process::Command::new(&paths.binary).arg("30").spawn() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        None
+                    }
+                    other => Some(other.unwrap()),
+                },
+            )
+            .expect("the copy stays busy");
         let source = home.0.join("hotkey-overlay-v2");
         std::fs::write(&source, b"binary v2").unwrap();
 
@@ -241,6 +313,43 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(leftovers, ["hotkey-overlay"]);
+    }
+
+    #[test]
+    fn uninstalling_removes_the_binary_and_both_desktop_files_only() {
+        let home = TempDir::new("uninstall");
+        let source = home.0.join("hotkey-overlay");
+        std::fs::write(&source, b"binary").unwrap();
+        let paths = paths_in(&home.0);
+        install_files(&source, &paths).unwrap();
+        let settings = home.0.join(".config/hotkey-overlay/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, b"{}").unwrap();
+
+        let removed = uninstall_files(&paths).unwrap();
+
+        assert_eq!(
+            removed,
+            [
+                paths.binary.clone(),
+                paths.desktop_file.clone(),
+                paths.autostart_file.clone()
+            ]
+        );
+        assert!(!paths.binary.exists());
+        assert!(!paths.desktop_file.exists());
+        assert!(!paths.autostart_file.exists());
+        assert!(settings.exists());
+    }
+
+    #[test]
+    fn uninstalling_skips_files_already_gone() {
+        let home = TempDir::new("uninstall-twice");
+        let paths = paths_in(&home.0);
+
+        let removed = uninstall_files(&paths).unwrap();
+
+        assert!(removed.is_empty());
     }
 
     fn exec_line(binary: &str) -> String {

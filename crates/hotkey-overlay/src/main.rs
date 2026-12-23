@@ -3,13 +3,17 @@
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: hotkey-overlay [--verbose] [install]
+Usage: hotkey-overlay [--verbose] [install | uninstall | quit]
 
 Shows the cheat sheet of the current app while the Peek key is held, and
 the system cheat sheet while the System peek key is held.
 
 Commands:
-  install        Install this binary for the current user and start it
+  install        Install this binary for the current user, start it now and
+                 with every session, in place of the running copy
+  uninstall      Stop the running copy and remove the installed files;
+                 settings and cheat sheets stay
+  quit           Stop the running copy
 
 Options:
   -v, --verbose  Log details, not only warnings and errors
@@ -24,13 +28,34 @@ const VERSION: &str = concat!(
     ")"
 );
 
+/// What to do instead of running the Overlay.
+#[derive(Clone, Copy)]
+enum Command {
+    Install,
+    Uninstall,
+    Quit,
+}
+
+impl Command {
+    /// For error messages.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Install => "Install",
+            Self::Uninstall => "Uninstall",
+            Self::Quit => "Quit",
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let mut verbose = false;
-    let mut install = false;
+    let mut command = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "-v" | "--verbose" => verbose = true,
-            "install" => install = true,
+            "install" if command.is_none() => command = Some(Command::Install),
+            "uninstall" if command.is_none() => command = Some(Command::Uninstall),
+            "quit" if command.is_none() => command = Some(Command::Quit),
             "-V" | "--version" => {
                 println!("{VERSION}");
                 return ExitCode::SUCCESS;
@@ -47,11 +72,11 @@ fn main() -> ExitCode {
     }
     init_log(verbose);
 
-    if install {
-        return match self::install() {
+    if let Some(command) = command {
+        return match self::command(command) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Install failed: {error}");
+                eprintln!("{} failed: {error}", command.name());
                 ExitCode::FAILURE
             }
         };
@@ -99,12 +124,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(target_os = "linux")]
-fn install() -> Result<(), Box<dyn std::error::Error>> {
-    hotkey_overlay_platform_kde::install()
+fn command(command: Command) -> Result<(), Box<dyn std::error::Error>> {
+    use hotkey_overlay_platform_kde as kde;
+    match command {
+        Command::Install => kde::install(),
+        Command::Uninstall => kde::uninstall(),
+        Command::Quit => kde::quit(),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn install() -> Result<(), Box<dyn std::error::Error>> {
+fn command(_: Command) -> Result<(), Box<dyn std::error::Error>> {
     Err("This platform is not supported yet".into())
 }
 
