@@ -1,0 +1,76 @@
+# Checks for dev and for the pull request dev → main. release.yml runs the same
+# jobs and publishes the binary that `build` uploads.
+name: CI
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: shellcheck install.sh
+
+  # Built on the oldest Ubuntu runner: the binary needs the glibc it was linked
+  # against, or a newer one.
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: Collect the release files
+        run: |
+          mkdir dist
+          cp target/release/hotkey-overlay dist/hotkey-overlay-linux-x86_64
+          cp install.sh dist/
+          cd dist
+          sha256sum hotkey-overlay-linux-x86_64 > hotkey-overlay-linux-x86_64.sha256
+          ./hotkey-overlay-linux-x86_64 --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Every merge into main is a release, so it has to come from dev and bring a
+  # version that is not released yet.
+  release-ready:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD: ${{ github.head_ref }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Comes from dev
+        run: |
+          if [ "$HEAD_REPO:$HEAD" != "$GITHUB_REPOSITORY:dev" ]; then
+            echo "::error::Only dev is merged into main. Open this pull request against dev."
+            exit 1
+          fi
+      - name: Has a new version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "hotkey-overlay").version')
+          tags=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ -n "$tags" ]; then
+            echo "::error file=Cargo.toml::v$version is already released. Raise the version in Cargo.toml on dev."
+            exit 1
+          fi
+          echo "This merge releases v$version"
