@@ -6,7 +6,8 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
+# Outside Linux the crate is empty, so that the whole workspace builds for Windows.
+[target.'cfg(target_os = "linux")'.dependencies]
 hotkey-overlay-core.workspace = true
 log.workspace = true
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts"] }

@@ -1,5 +1,8 @@
 //! Hotkey Overlay: shows the cheat sheet of the current app while a key is held.
 
+// Without this Windows opens a console window with the program.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -60,6 +63,14 @@ impl Command {
 }
 
 fn main() -> ExitCode {
+    // Anything but running the Overlay prints to the terminal.
+    #[cfg(windows)]
+    if std::env::args()
+        .skip(1)
+        .any(|arg| !matches!(arg.as_str(), "-v" | "--verbose"))
+    {
+        hotkey_overlay_platform_windows::attach_console();
+    }
     let mut verbose = false;
     let mut command = None;
     let mut titles = false;
@@ -95,7 +106,7 @@ fn main() -> ExitCode {
     }
     // `check` prints the problems itself; the log would repeat them.
     if !matches!(command, Some(Command::Check)) {
-        init_log(verbose);
+        init_log(verbose, command.is_none());
     }
 
     if let Some(command) = command {
@@ -116,9 +127,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Logs to stderr: warnings and errors by default, details of this program
-/// with `--verbose`. `RUST_LOG` overrides both.
-fn init_log(verbose: bool) {
+/// Logs to stderr, or to a file on Windows while `running` the Overlay:
+/// warnings and errors by default, details of this program with `--verbose`.
+/// `RUST_LOG` overrides both.
+fn init_log(verbose: bool, running: bool) {
     let mut builder = env_logger::Builder::new();
     builder.filter_level(log::LevelFilter::Warn);
     if verbose {
@@ -126,27 +138,55 @@ fn init_log(verbose: bool) {
             "hotkey_overlay",
             "hotkey_overlay_core",
             "hotkey_overlay_platform_kde",
+            "hotkey_overlay_platform_windows",
         ] {
             builder.filter_module(module, log::LevelFilter::Debug);
         }
     }
+    #[cfg(windows)]
+    if running {
+        log_to_file(&mut builder);
+    }
+    #[cfg(not(windows))]
+    let _ = running;
     builder.parse_default_env().init();
 }
 
-#[cfg(target_os = "linux")]
+/// Sends the log and panics to the log file. Without the file the program still
+/// works, and there is no other place to report that.
+#[cfg(windows)]
+fn log_to_file(builder: &mut env_logger::Builder) {
+    use hotkey_overlay_platform_windows::{log_dir, log_file::LogFile};
+    let Some(file) = log_dir().ok().and_then(|dir| LogFile::start(&dir).ok()) else {
+        return;
+    };
+    builder.target(env_logger::Target::Pipe(Box::new(file)));
+    std::panic::set_hook(Box::new(|panic| log::error!("{panic}")));
+}
+
+#[cfg(any(target_os = "linux", windows))]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     use hotkey_overlay_core::{ConfigFolder, Core, Event, System};
-    let config_dir = hotkey_overlay_platform_kde::config_dir()?;
+    let config_dir = config_dir()?;
     log::debug!(
         "Reading settings and cheat sheets from {}",
         config_dir.display()
     );
     let mut config = ConfigFolder::new(config_dir);
     let (settings, library) = config.read();
-    let mut core = Core::new(System::Kde);
+    #[cfg(windows)]
+    let keys = settings.settings.windows;
+    let mut core = Core::new(if cfg!(windows) {
+        System::Windows
+    } else {
+        System::Kde
+    });
     core.handle(Event::SettingsLoaded(settings));
     core.handle(Event::CheatSheetsLoaded(library));
-    hotkey_overlay_platform_kde::run(core, config)
+    #[cfg(target_os = "linux")]
+    return hotkey_overlay_platform_kde::run(core, config);
+    #[cfg(windows)]
+    return hotkey_overlay_platform_windows::run(core, keys);
 }
 
 /// Prints the problems in the configuration folder, one per line, or how many
@@ -171,15 +211,8 @@ fn check() -> Result<ExitCode, Box<dyn std::error::Error>> {
 #[cfg(target_os = "linux")]
 use hotkey_overlay_platform_kde::config_dir;
 
-/// The configuration folder: `%APPDATA%\HotkeyOverlay`. Here only until there is
-/// a Windows backend crate to hold it (ADR 0002).
 #[cfg(windows)]
-fn config_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    std::env::var_os("APPDATA")
-        .map(|dir| std::path::PathBuf::from(dir).join("HotkeyOverlay"))
-        .filter(|dir| dir.is_absolute())
-        .ok_or_else(|| "APPDATA is not set to an absolute path".into())
-}
+use hotkey_overlay_platform_windows::config_dir;
 
 #[cfg(not(any(target_os = "linux", windows)))]
 fn config_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
@@ -207,7 +240,7 @@ fn command(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     Err("This platform is not supported yet".into())
 }

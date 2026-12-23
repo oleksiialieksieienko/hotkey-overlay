@@ -4,6 +4,7 @@
 //!
 //! Everything runs on one thread in a `calloop` event loop, without polling:
 //! the Wayland socket, the D-Bus futures and signals wake the loop only when needed.
+#![cfg(target_os = "linux")]
 
 mod apps;
 mod config_watch;

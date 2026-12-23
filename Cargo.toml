@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/platform-kde", "crates/hotkey-overlay"]
+members = ["crates/core", "crates/platform-kde", "crates/platform-windows", "crates/hotkey-overlay"]
 
 [workspace.package]
 version = "0.2.0"
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 hotkey-overlay-core = { path = "crates/core" }
 hotkey-overlay-platform-kde = { path = "crates/platform-kde" }
+hotkey-overlay-platform-windows = { path = "crates/platform-windows" }
 log = "0.4"
 
 [profile.release]

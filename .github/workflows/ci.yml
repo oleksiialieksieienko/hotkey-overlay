@@ -25,6 +25,16 @@ jobs:
       - run: cargo test --workspace --locked
       - run: shellcheck install.sh
 
+  # The Windows code is compiled only here: the other jobs build for Linux.
+  windows:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy --target x86_64-pc-windows-gnu && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install --yes gcc-mingw-w64-x86-64
+      - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --locked -- -D warnings
+      - run: cargo build --target x86_64-pc-windows-gnu --locked
+
   # Built on the oldest Ubuntu runner: the binary needs the glibc it was linked
   # against, or a newer one.
   build:
