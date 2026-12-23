@@ -47,7 +47,7 @@ pub struct State {
     pool: SlotPool,
     core: Core,
     overlay: Option<Overlay>,
-    /// When the Peek key went down, until its frame is on screen.
+    /// When the Peek key or the System peek key went down, until its frame is on screen.
     pressed_at: Option<Instant>,
     /// Set when the event loop has to stop with this error.
     pub fatal: Option<String>,
@@ -92,7 +92,8 @@ impl State {
 
     /// Feeds an event to the core and carries out its answer.
     pub fn handle(&mut self, event: Event, qh: &QueueHandle<Self>) {
-        if event == Event::PeekPressed && self.overlay.is_none() {
+        if matches!(event, Event::PeekPressed | Event::SystemPeekPressed) && self.overlay.is_none()
+        {
             self.pressed_at = Some(Instant::now());
         }
         match self.core.handle(event) {
@@ -196,7 +197,7 @@ impl State {
         overlay.layer.commit();
         overlay.buffer = Some(buffer);
         if let Some(at) = self.pressed_at {
-            log::debug!("Buffer committed {:?} after the Peek key", at.elapsed());
+            log::debug!("Buffer committed {:?} after the key", at.elapsed());
         }
     }
 
@@ -259,7 +260,7 @@ impl CompositorHandler for State {
 
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         if let Some(at) = self.pressed_at.take() {
-            log::debug!("First Overlay frame {:?} after the Peek key", at.elapsed());
+            log::debug!("First Overlay frame {:?} after the key", at.elapsed());
         }
     }
 
