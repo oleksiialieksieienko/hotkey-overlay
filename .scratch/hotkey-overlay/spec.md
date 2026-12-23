@@ -114,7 +114,7 @@ Hotkey Overlay показує поверх екрана Cheat sheet активн
 Щодня Windows тестується у VM з Windows 11 на домашньому комп'ютері (KVM, virt-manager, `swtpm` + OVMF). Wine годиться лише як швидка перевірка, що exe запускається (`--version`): його hook і `GetForegroundWindow` бачать тільки вікна самого Wine.
 
 **У VM** (приймання тікетів 9–11):
-- утримання й тап Peek key і Shift+ScrollLock (ScrollLock з Keychron);
+- утримання й тап Peek key і System peek key: у VM це F9 і Shift+F9 із Settings, бо ScrollLock перехоплює Hotkey Overlay на хості;
 - App id і AUMID, PWA в Chrome і Edge (схема `MSEdge._crx_…` не перевірена);
 - класи вікон робочого столу й taskbar, що стає foreground-вікном, коли відкриті Start і пошук;
 - стан Peek key, коли під час утримання фокус переходить на elevated-вікно, і Win+L під час утримання (страхувальний таймер);

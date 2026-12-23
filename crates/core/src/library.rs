@@ -44,6 +44,8 @@ struct Entry {
 /// the other files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Library {
+    /// How many Cheat sheet files were read, the invalid ones included.
+    files: usize,
     /// App Cheat sheets, ordered by path relative to `cheat-sheets/`, ignoring case.
     apps: Vec<Entry>,
     /// The System cheat sheet of each operating system that has one.
@@ -132,7 +134,10 @@ impl Library {
         last_valid
             .0
             .retain(|path, _| files.iter().any(|(p, _)| p == path));
-        let mut library = Self::default();
+        let mut library = Self {
+            files: files.len(),
+            ..Self::default()
+        };
         for (path, text) in files {
             let parsed = text.inspect_err(|e| log::warn!("{e}")).and_then(|text| {
                 cheat_sheet::parse(&text).map_err(|e| {
@@ -210,14 +215,19 @@ impl Library {
         let used = winners.next().expect("the best fit is one of the fits");
         Found {
             sheet: Some(&used.sheet),
-            conflicts: winners
-                .map(|entry| LoadError {
-                    path: entry.path.clone(),
-                    location: None,
-                    message: format!("ignored: {} is for the same app", used.path),
-                })
-                .collect(),
+            conflicts: winners.map(|entry| conflict(entry, used)).collect(),
         }
+    }
+
+    /// The conflicts that need no active window to be seen, on every operating
+    /// system: one problem for each App Cheat sheet that ties with an earlier one.
+    pub(crate) fn conflicts(&self) -> impl Iterator<Item = LoadError> {
+        self.apps.iter().enumerate().filter_map(|(i, entry)| {
+            let used = self.apps[..i]
+                .iter()
+                .find(|used| used.sheet.ties_with(&entry.sheet))?;
+            Some(conflict(entry, used))
+        })
     }
 
     /// The System cheat sheet of `system`, if there is a valid one.
@@ -233,9 +243,23 @@ impl Library {
         self.apps.iter().map(|entry| &entry.sheet)
     }
 
+    /// How many Cheat sheet files were read, the invalid ones included.
+    pub(crate) fn files(&self) -> usize {
+        self.files
+    }
+
     /// The problems with the files, ordered by path.
     pub fn errors(&self) -> &[LoadError] {
         &self.errors
+    }
+}
+
+/// The problem with `ignored`, which fits an App just as well as `used`.
+fn conflict(ignored: &Entry, used: &Entry) -> LoadError {
+    LoadError {
+        path: ignored.path.clone(),
+        location: None,
+        message: format!("ignored: {} is for the same app", used.path),
     }
 }
 

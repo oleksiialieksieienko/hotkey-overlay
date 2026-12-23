@@ -1,8 +1,9 @@
-//! Records the git commit for `--version`.
+//! Records the git commit for `--version` and embeds the Windows manifest.
 
 use std::process::Command;
 
 fn main() {
+    embed_windows_manifest();
     let git = |args: &[&str]| {
         Command::new("git")
             .args(args)
@@ -27,5 +28,15 @@ fn main() {
                 println!("cargo:rerun-if-changed={}", path.display());
             }
         }
+    }
+}
+
+/// The manifest makes Windows leave scaling to the program (Per-Monitor V2).
+fn embed_windows_manifest() {
+    println!("cargo:rerun-if-changed=windows");
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        embed_resource::compile("windows/hotkey-overlay.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("the manifest is embedded; it needs windres from mingw-w64");
     }
 }
