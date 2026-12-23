@@ -7,7 +7,6 @@
 
 use std::{
     fs::{self, File},
-    path::Path,
     sync::mpsc::{self, Sender},
     time::Duration,
 };
@@ -16,10 +15,12 @@ use hotkey_overlay_core::AppKeys;
 use serde::Deserialize;
 use zbus::{Connection, connection, fdo::DBusProxy, names::BusName};
 
-use crate::{OBJECT_PATH, PORTAL_APP_ID, kwin};
+use crate::{OBJECT_PATH, kwin};
 
 const SCRIPT: &str = include_str!("../assets/list-windows.js");
 const SCRIPT_FILE: &str = "list-windows.js";
+/// The name KWin knows the script by.
+const PLUGIN_NAME: &str = "io.github.oleksiialieksieienko.HotkeyOverlay.apps";
 /// Must match the `#[zbus::interface]` name below.
 const INTERFACE: &str = "io.github.oleksiialieksieienko.HotkeyOverlay.Apps";
 
@@ -61,13 +62,13 @@ fn list_windows(titles: bool) -> Result<String, Error> {
     let script = SCRIPT.replace("@TITLES@", if titles { "true" } else { "false" });
     let path = kwin::write_script(SCRIPT_FILE, &script, &service, INTERFACE)?;
 
-    let message = zbus::block_on(start(&connection, &path)).and_then(|()| {
+    let message = zbus::block_on(kwin::start(&connection, &path, PLUGIN_NAME)).and_then(|()| {
         messages
             .recv_timeout(REPLY_WAIT)
             .map_err(|_| format!("KWin did not list the windows within {REPLY_WAIT:?}").into())
     });
     // Also after an error: KWin may have loaded the script all the same.
-    if let Err(e) = zbus::block_on(unload_all(&connection)) {
+    if let Err(e) = zbus::block_on(kwin::unload_all(&connection, PLUGIN_NAME)) {
         log::warn!("Cannot unload the KWin script: {e}");
     }
     if let Err(e) = fs::remove_file(&path) {
@@ -76,41 +77,8 @@ fn list_windows(titles: bool) -> Result<String, Error> {
     message
 }
 
-/// The name KWin knows copy `n` of the script by; see [`start`].
-fn plugin_name(n: usize) -> String {
-    format!("{PORTAL_APP_ID}.apps{n}")
-}
-
-/// Loads the script in the file `path` into KWin and runs it.
-///
-/// KWin numbers a script by how many are loaded, and runs it by that number. If
-/// a script loaded earlier is gone by now, the number may belong to another
-/// one, such as the Overlay's. Each copy loaded raises the number, so load
-/// copies until one gets a free number, and run only that one.
-async fn start(connection: &Connection, path: &Path) -> Result<(), Error> {
-    // A run that was killed leaves its scripts loaded.
-    unload_all(connection).await?;
-    let others = kwin::introspect_scripts(connection).await?;
-    for n in 0.. {
-        let id = kwin::load_script(connection, path, &plugin_name(n)).await?;
-        if !others.contains(&format!("\"Script{id}\"")) {
-            return kwin::run_script(connection, id).await;
-        }
-    }
-    unreachable!("the numbers grow past those taken")
-}
-
-/// Unloads every copy of the script from KWin.
-async fn unload_all(connection: &Connection) -> Result<(), Error> {
-    let mut n = 0;
-    while kwin::unload(connection, &plugin_name(n)).await? {
-        n += 1;
-    }
-    Ok(())
-}
-
 /// Waits until no other `apps` uses KWin; the turn lasts until the returned lock
-/// is dropped. Runs share the names and the file of the script, and [`start`]
+/// is dropped. Runs share the names and the file of the script, and [`kwin::start`]
 /// needs that no other run loads or unloads one meanwhile.
 fn wait_for_turn() -> Result<File, Error> {
     let dir = File::open(kwin::script_dir()?)?;

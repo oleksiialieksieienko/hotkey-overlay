@@ -12,6 +12,8 @@ mod instance;
 mod kwin;
 mod portal;
 mod screen_lock;
+#[cfg(test)]
+mod test_bus;
 mod wayland;
 
 use std::time::{Duration, Instant};

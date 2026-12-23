@@ -7,8 +7,8 @@
 //! `ActiveWindowChanged` on this program's D-Bus connection whenever the active
 //! window changes. Nothing gets installed; on exit the script is unloaded.
 //!
-//! The functions that write, load, run and unload a script serve
-//! [`crate::apps`] as well.
+//! The functions that write, start and unload a script serve [`crate::apps`] as
+//! well.
 
 use std::{
     fs,
@@ -129,19 +129,81 @@ async fn load_into(
     let path = write_script(SCRIPT_FILE, SCRIPT, &service, INTERFACE)?;
     *written = Some(path.clone());
 
-    // A previous run that crashed leaves its script loaded, and KWin refuses a
+    start(&connection, &path, PLUGIN_NAME).await?;
+    Ok(Script { connection, path })
+}
+
+/// Loads the script in the file `path` into KWin under the name `plugin` and
+/// runs it. On an error nothing stays loaded.
+///
+/// KWin numbers a script by how many are loaded, and runs it by that number. If
+/// a script loaded earlier is gone by now, the number may belong to another
+/// one, and KWin would run that one instead. Each script loaded raises the
+/// number, so load fillers, copies that never run, until `plugin` gets a free
+/// number; then unload the fillers.
+pub async fn start(connection: &zbus::Connection, path: &Path, plugin: &str) -> Result<(), Error> {
+    // A previous run that crashed leaves its scripts loaded, and KWin refuses a
     // second script with the same name.
-    if unload(&connection, PLUGIN_NAME).await? {
+    if unload_all(connection, plugin).await? {
         log::debug!("Unloaded a KWin script left by a previous run");
     }
-    let id = load_script(&connection, &path, PLUGIN_NAME).await?;
-    run_script(&connection, id).await?;
-    Ok(Script { connection, path })
+    let result = start_on_free_number(connection, path, plugin).await;
+    if result.is_err()
+        && let Err(e) = unload_all(connection, plugin).await
+    {
+        log::warn!("Cannot unload the KWin script: {e}");
+    }
+    result
+}
+
+async fn start_on_free_number(
+    connection: &zbus::Connection,
+    path: &Path,
+    plugin: &str,
+) -> Result<(), Error> {
+    for n in 0.. {
+        let others = introspect_scripts(connection).await?;
+        let id = load_script(connection, path, plugin).await?;
+        if !others.contains(&format!("\"Script{id}\"")) {
+            run_script(connection, id).await?;
+            break;
+        }
+        log::debug!("Script{id} is another KWin script; loading a filler");
+        unload(connection, plugin).await?;
+        load_script(connection, path, &filler_name(plugin, n)).await?;
+    }
+    unload_fillers(connection, plugin).await
+}
+
+/// The name KWin knows filler `n` of the script `plugin` by; see [`start`].
+fn filler_name(plugin: &str, n: usize) -> String {
+    format!("{plugin}.filler{n}")
+}
+
+/// Unloads the script named `plugin` and its fillers; tells whether the script
+/// was loaded.
+pub async fn unload_all(connection: &zbus::Connection, plugin: &str) -> Result<bool, Error> {
+    let loaded = unload(connection, plugin).await?;
+    unload_fillers(connection, plugin).await?;
+    Ok(loaded)
+}
+
+/// Unloads the fillers of the script `plugin`, the last one first: if this is
+/// cut short, those left still count up from 0 and the next run finds them.
+async fn unload_fillers(connection: &zbus::Connection, plugin: &str) -> Result<(), Error> {
+    let mut count = 0;
+    while call_scripting(connection, "isScriptLoaded", &filler_name(plugin, count)).await? {
+        count += 1;
+    }
+    for n in (0..count).rev() {
+        unload(connection, &filler_name(plugin, n)).await?;
+    }
+    Ok(())
 }
 
 /// Loads the script in the file `path` into KWin under the name `plugin`, not
 /// running yet, and returns the number KWin gives it.
-pub async fn load_script(
+async fn load_script(
     connection: &zbus::Connection,
     path: &Path,
     plugin: &str,
@@ -156,7 +218,7 @@ pub async fn load_script(
 }
 
 /// Runs the loaded script that has the number `id`.
-pub async fn run_script(connection: &zbus::Connection, id: i32) -> Result<(), Error> {
+async fn run_script(connection: &zbus::Connection, id: i32) -> Result<(), Error> {
     connection
         .call_method(
             Some(KWIN),
@@ -171,7 +233,7 @@ pub async fn run_script(connection: &zbus::Connection, id: i32) -> Result<(), Er
 
 /// KWin's description of the loaded scripts: D-Bus introspection XML with a
 /// `<node name="ScriptN"/>` for each.
-pub async fn introspect_scripts(connection: &zbus::Connection) -> Result<String, Error> {
+async fn introspect_scripts(connection: &zbus::Connection) -> Result<String, Error> {
     Ok(connection
         .call_method(
             Some(KWIN),
@@ -186,7 +248,7 @@ pub async fn introspect_scripts(connection: &zbus::Connection) -> Result<String,
 }
 
 /// Unloads the script named `plugin`; tells whether one was loaded.
-pub async fn unload(connection: &zbus::Connection, plugin: &str) -> Result<bool, Error> {
+async fn unload(connection: &zbus::Connection, plugin: &str) -> Result<bool, Error> {
     call_scripting(connection, "unloadScript", &plugin).await
 }
 
@@ -293,9 +355,145 @@ pub fn parse(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use hotkey_overlay_core::{AppKeys, WindowGeometry};
+    use zbus::ObjectServer;
 
     use super::*;
+    use crate::test_bus::Bus;
+
+    /// What a fake KWin has loaded and run.
+    #[derive(Default)]
+    struct FakeState {
+        /// Plugin name, number, and whether the number was free for it.
+        loaded: Vec<(String, usize, bool)>,
+        ran: Vec<String>,
+    }
+
+    impl FakeState {
+        fn names(&self) -> Vec<&str> {
+            self.loaded.iter().map(|(name, ..)| &**name).collect()
+        }
+    }
+
+    /// Numbers the scripts as KWin does: by how many are loaded, and a script
+    /// whose number is taken cannot be reached.
+    struct FakeScripting(Arc<Mutex<FakeState>>);
+
+    struct FakeScript {
+        plugin: String,
+        state: Arc<Mutex<FakeState>>,
+    }
+
+    #[zbus::interface(name = "org.kde.kwin.Script")]
+    impl FakeScript {
+        #[zbus(name = "run")]
+        fn run(&self) {
+            self.state.lock().unwrap().ran.push(self.plugin.clone());
+        }
+    }
+
+    #[zbus::interface(name = "org.kde.kwin.Scripting")]
+    impl FakeScripting {
+        #[zbus(name = "loadScript")]
+        async fn load(
+            &self,
+            _path: String,
+            plugin: String,
+            #[zbus(object_server)] server: &ObjectServer,
+        ) -> i32 {
+            let id = {
+                let state = self.0.lock().unwrap();
+                if state.names().contains(&&*plugin) {
+                    return -1;
+                }
+                state.loaded.len()
+            };
+            let script = FakeScript {
+                plugin: plugin.clone(),
+                state: self.0.clone(),
+            };
+            let free = server
+                .at(format!("{SCRIPTING_PATH}/Script{id}"), script)
+                .await
+                .unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .loaded
+                .push((plugin, id, free.is_none()));
+            id as i32
+        }
+
+        #[zbus(name = "isScriptLoaded")]
+        fn is_loaded(&self, plugin: String) -> bool {
+            self.0.lock().unwrap().names().contains(&&*plugin)
+        }
+
+        #[zbus(name = "unloadScript")]
+        async fn unload(
+            &self,
+            plugin: String,
+            #[zbus(object_server)] server: &ObjectServer,
+        ) -> bool {
+            let (_, id, reachable) = {
+                let loaded = &mut self.0.lock().unwrap().loaded;
+                let Some(index) = loaded.iter().position(|(name, ..)| *name == plugin) else {
+                    return false;
+                };
+                loaded.remove(index)
+            };
+            if reachable {
+                server
+                    .remove::<FakeScript, _>(format!("{SCRIPTING_PATH}/Script{id}"))
+                    .await
+                    .unwrap();
+            }
+            true
+        }
+    }
+
+    /// Has a fake KWin load `before` and unload `gone`, then starts `mine`;
+    /// returns what is loaded and what ran.
+    fn start_after(before: &[&str], gone: &[&str]) -> (Vec<String>, Vec<String>) {
+        let bus = Bus::start();
+        let state = Arc::new(Mutex::new(FakeState::default()));
+        let kwin = bus.connect();
+        let client = bus.connect();
+        zbus::block_on(async {
+            kwin.object_server()
+                .at(SCRIPTING_PATH, FakeScripting(state.clone()))
+                .await
+                .unwrap();
+            kwin.request_name(KWIN).await.unwrap();
+            let path = Path::new("script.js");
+            for plugin in before {
+                load_script(&client, path, plugin).await.unwrap();
+            }
+            for plugin in gone {
+                assert!(unload(&client, plugin).await.unwrap());
+            }
+            start(&client, path, "mine").await.unwrap();
+        });
+        let state = state.lock().unwrap();
+        let loaded = state.names().into_iter().map(String::from).collect();
+        (loaded, state.ran.clone())
+    }
+
+    #[test]
+    fn only_the_own_script_runs_when_its_number_is_taken() {
+        let (loaded, ran) = start_after(&["a", "b", "c", "d"], &["a", "b"]);
+        assert_eq!(loaded, ["c", "d", "mine"]);
+        assert_eq!(ran, ["mine"]);
+    }
+
+    #[test]
+    fn the_scripts_of_a_crashed_run_are_unloaded() {
+        let (loaded, ran) = start_after(&["mine.filler0", "mine.filler1", "a", "mine"], &[]);
+        assert_eq!(loaded, ["a", "mine"]);
+        assert_eq!(ran, ["mine"]);
+    }
 
     fn dp1(name: &str) -> Option<MonitorId> {
         (name == "DP-1").then_some(MonitorId(42))
