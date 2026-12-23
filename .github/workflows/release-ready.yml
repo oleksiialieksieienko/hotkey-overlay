@@ -1,0 +1,35 @@
+# Every merge into main is a release, so it has to come from dev and bring a
+# version that is not released yet. Apart from ci.yml: there it would be skipped
+# on a push to dev, and GitHub counts a skipped check as passed.
+name: Release ready
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release-ready:
+    runs-on: ubuntu-22.04
+    env:
+      HEAD: ${{ github.head_ref }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Comes from dev
+        run: |
+          if [ "$HEAD_REPO:$HEAD" != "$GITHUB_REPOSITORY:dev" ]; then
+            echo "::error::Only dev is merged into main. Open this pull request against dev."
+            exit 1
+          fi
+      - name: Has a new version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "hotkey-overlay").version')
+          tags=$(git ls-remote --tags origin "refs/tags/v$version")
+          if [ -n "$tags" ]; then
+            echo "::error file=Cargo.toml::v$version is already released. Raise the version in Cargo.toml on dev."
+            exit 1
+          fi
+          echo "This merge releases v$version"
