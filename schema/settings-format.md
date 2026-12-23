@@ -84,6 +84,6 @@ The modifiers held when the key goes down must be exactly the ones written: with
 
 ### No keys for KDE Plasma
 
-There is no `kde:` block, and the schema does not allow one. On KDE Plasma the keys belong to the system: the program asks for `ScrollLock` (Peek key) and `Pause` (System peek key) the first time it runs, and from then on KDE Plasma remembers them. A field in this file could only suggest the key for that first time and would be wrong after any change, so there is none.
+There is no `kde:` block, and the schema does not allow one. On KDE Plasma the keys belong to the system: the first `hotkey-overlay install` suggests `ScrollLock` (Peek key) and `Pause` (System peek key), KDE Plasma asks about them in a dialog where you can set other keys, and from then on it remembers the answer. A field in this file could only suggest the key for that first time and would be wrong after any change, so there is none.
 
-To change the keys on KDE Plasma, open System Settings → Shortcuts → Hotkey Overlay and assign other keys to "Show the cheat sheet of the current app" (the Peek key) and "Show the system cheat sheet" (the System peek key). Restart the program if it does not pick up the new keys at once. This file is not involved.
+To change the keys on KDE Plasma, open System Settings → Shortcuts → Hotkey Overlay and assign other keys to "Show the cheat sheet of the current app" (the Peek key) and "Show the system cheat sheet" (the System peek key). The running program picks up the new keys at once. This file is not involved.

@@ -17,6 +17,7 @@ mod render;
 #[cfg(test)]
 mod schema_files;
 mod settings;
+mod starter_files;
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -31,9 +32,10 @@ pub use settings::{
     Key, KeyCombination, LoadedSettings, Modifiers, Settings, WindowsKeys, load_settings,
     parse_settings,
 };
+pub use starter_files::write_starter_files;
 
 /// The System cheat sheets that come with the program, by file name, embedded
-/// so that `install` can copy them into a new configuration folder (not yet done).
+/// so that `install` can copy them into a new configuration folder.
 pub const SYSTEM_CHEAT_SHEETS: [(&str, &str); 2] = [
     (
         "system-kde.yaml",

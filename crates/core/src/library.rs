@@ -10,7 +10,7 @@ use crate::ActiveWindow;
 use crate::cheat_sheet::{self, CheatSheet, Fit, System};
 
 /// The folder of Cheat sheets inside the configuration folder.
-const CHEAT_SHEETS: &str = "cheat-sheets";
+pub const CHEAT_SHEETS: &str = "cheat-sheets";
 
 /// A file that could not be used.
 #[derive(Debug, Clone, PartialEq, Eq)]

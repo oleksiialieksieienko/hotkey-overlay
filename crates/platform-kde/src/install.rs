@@ -1,8 +1,9 @@
 //! `hotkey-overlay install`: copies this binary to `~/.local/bin`, writes its
 //! `.desktop` file (the portal needs it, and it puts the program in the menu
-//! and KRunner) and the same one in `~/.config/autostart`, and starts the
-//! installed copy, once the running instance has stopped. Also `uninstall`
-//! and `quit`: the commands that act on the installed program.
+//! and KRunner) and the same one in `~/.config/autostart`, prepares the
+//! configuration folder, has KDE ask for the keys if it does not know them yet,
+//! and starts the installed copy, once the running instance has stopped. Also
+//! `uninstall` and `quit`: the commands that act on the installed program.
 
 use std::{
     fs,
@@ -12,7 +13,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{Error, PORTAL_APP_ID, instance};
+use hotkey_overlay_core::write_starter_files;
+
+use crate::{Error, PORTAL_APP_ID, instance, portal};
 
 /// The `.desktop` file, with `@EXEC@` in place of the command line.
 const DESKTOP_TEMPLATE: &str =
@@ -32,13 +35,33 @@ struct Paths {
 /// reporting each step on stdout.
 pub fn install() -> Result<(), Error> {
     let paths = Paths::for_user()?;
+    let config_dir = crate::config_dir()?;
+    // Before stopping: if this fails, the running instance goes on.
+    let written = write_starter_files(&config_dir)
+        .map_err(|e| format!("Cannot prepare {}: {e}", config_dir.display()))?;
+    for folder in &written {
+        println!("Wrote {}", folder.display());
+    }
     // The running file itself, even if the build has replaced it since.
     stop()?;
     install_files(Path::new("/proc/self/exe"), &paths)?;
     println!("Installed {}", paths.binary.display());
     println!("Wrote {}", paths.desktop_file.display());
     println!("Wrote {}", paths.autostart_file.display());
+    bind_keys();
     start(&paths.binary)
+}
+
+/// Binds the keys and reports on stdout what they are, or how to bind them.
+/// Needs the `.desktop` file. Without keys the program is installed all the same.
+fn bind_keys() {
+    println!(
+        "Binding the keys. If KDE Plasma asks about them, accept or change them in its dialog"
+    );
+    match portal::bind_keys() {
+        Ok(bindings) => println!("{}", portal::describe(&bindings)),
+        Err(error) => eprintln!("Cannot bind the keys: {error}"),
+    }
 }
 
 /// Stops the running instance and removes the binary and both `.desktop`
