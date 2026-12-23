@@ -5,7 +5,7 @@ Blocked by: 21, 22, 29
 
 ## What to build
 
-Exe, зібраний на Linux, запускається у VM з Windows 11. Утримання ScrollLock показує Overlay з буфером ядра в тій самій розкладці, що на KDE, а Shift+ScrollLock показує System cheat sheet Windows. Поки активний App не визначається (це [31](31-windows-active-app.md)), Peek key поводиться як у стані «немає App». Лог пишеться у файл.
+Exe, зібраний на Linux, запускається у VM з Windows 11. Утримання Peek key (за замовчуванням ScrollLock) показує Overlay з буфером ядра в тій самій розкладці, що на KDE, а Shift+ScrollLock показує System cheat sheet Windows. Поки активний App не визначається (це [31](31-windows-active-app.md)), Peek key поводиться як у стані «немає App». Лог пишеться у файл.
 
 Рішення: [spec.md](../spec.md) розділи 2.1, 3, 4, 5, 7.2; [Windows-платформа](04-windows-platform.md); [Встановлення](11-install-and-distribution.md).
 
@@ -18,4 +18,4 @@ Exe, зібраний на Linux, запускається у VM з Windows 11. 
 - [ ] Тека конфігурації `%APPDATA%\HotkeyOverlay\`, Cheat sheet і Settings читаються під час старту.
 - [ ] Лог у `%LOCALAPPDATA%\HotkeyOverlay\log.txt`, попередній файл перейменовується в `log.old.txt`, межа 1 МБ, `--verbose`.
 - [ ] Wine: `--version` працює.
-- [ ] Перевірено у VM: утримання ScrollLock і Shift+ScrollLock з Keychron. Виміряно Private Working Set у простої й під час показу і затримку до кадру (бюджет з розділу 4).
+- [ ] Перевірено у VM: утримання F9 і Shift+F9, заданих у Settings (чому не ScrollLock — у [29](29-windows-test-vm.md)). Виміряно Private Working Set у простої й під час показу і затримку до кадру (бюджет з розділу 4).
