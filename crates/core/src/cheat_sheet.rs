@@ -219,7 +219,7 @@ pub struct Colors {
     /// Colour of Highlights and of error lines.
     #[serde(default)]
     pub highlight: Option<Color>,
-    /// Colour of the outline around the text.
+    /// Colour of the outline and the shadow around the text.
     #[serde(default)]
     pub outline: Option<Color>,
 }

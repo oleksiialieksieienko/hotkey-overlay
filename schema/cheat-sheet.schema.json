@@ -120,7 +120,7 @@
           ]
         },
         "outline": {
-          "description": "Colour of the outline around the text.",
+          "description": "Colour of the outline and the shadow around the text.",
           "anyOf": [
             {
               "$ref": "#/$defs/Color"

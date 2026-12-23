@@ -8,6 +8,7 @@
 //! windows.
 
 mod cheat_sheet;
+mod layout;
 mod library;
 mod render;
 
@@ -15,6 +16,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 pub use cheat_sheet::{CheatSheet, Fit, Keys, ParseError, System, Target, parse};
+pub use layout::{Content, Palette, Rgb, SectionView, ShortcutView};
 pub use library::{Found, Library, LoadError, error_line};
 pub use render::{Image, Renderer};
 
@@ -30,6 +32,9 @@ pub const SYSTEM_CHEAT_SHEETS: [(&str, &str); 2] = [
         include_str!("../../../cheat-sheets/system-windows.yaml"),
     ),
 ];
+
+/// The base font size in logical pixels; the other sizes follow from it.
+const BASE_SIZE: f32 = 17.0;
 
 /// Stands for an empty field in the App id.
 const EMPTY_FIELD: &str = "—";
@@ -178,6 +183,14 @@ enum PeekKey {
     System,
 }
 
+/// The content laid out and rendered for one monitor.
+struct Rendered {
+    /// Width, height and scale of the monitor it was laid out for.
+    monitor: (u32, u32, u32),
+    rect: Rect,
+    image: Rc<Image>,
+}
+
 /// The state machine.
 pub struct Core {
     renderer: Renderer,
@@ -190,14 +203,14 @@ pub struct Core {
     held: Vec<PeekKey>,
     /// What the Overlay shows for the last held key, `window` and `library`;
     /// with no key held, what the Peek key would show.
-    text: String,
+    content: Content,
     /// The conflicts between Cheat sheets already logged for the current
     /// library, so that each is logged once.
     logged_conflicts: HashSet<String>,
     monitors: Vec<Monitor>,
     visible: bool,
-    /// The rendered text and the scale it was rendered at.
-    rendered: Option<(u32, Rc<Image>)>,
+    /// The content as last rendered.
+    rendered: Option<Rendered>,
 }
 
 impl Core {
@@ -209,13 +222,13 @@ impl Core {
             window: None,
             library: Library::default(),
             held: Vec::new(),
-            text: String::new(),
+            content: Content::default(),
             logged_conflicts: HashSet::new(),
             monitors: Vec::new(),
             visible: false,
             rendered: None,
         };
-        core.recompute_text();
+        core.recompute_content();
         core
     }
 
@@ -254,7 +267,7 @@ impl Core {
         }
         self.held.retain(|k| *k != key);
         self.held.push(key);
-        let changed = self.recompute_text();
+        let changed = self.recompute_content();
         if self.visible && !changed {
             return None;
         }
@@ -274,8 +287,8 @@ impl Core {
         }
         self.held.retain(|k| *k != key);
         if self.held.is_empty() {
-            // Prepare the text of the Peek key; it is rendered on the next press.
-            self.recompute_text();
+            // Prepare the content of the Peek key; it is rendered on the next press.
+            self.recompute_content();
             if !self.visible {
                 return None;
             }
@@ -285,9 +298,9 @@ impl Core {
         self.refresh()
     }
 
-    /// Recomputes the text; while shown, redraws it at once, otherwise on the next press.
+    /// Recomputes the content; while shown, redraws it at once, otherwise on the next press.
     fn refresh(&mut self) -> Option<Command> {
-        if !self.recompute_text() {
+        if !self.recompute_content() {
             return None;
         }
         // Titles can change often; while hidden, render on the next press.
@@ -295,28 +308,28 @@ impl Core {
         self.redraw(frame)
     }
 
-    /// Recomputes the text for the last held key; returns whether it changed.
-    fn recompute_text(&mut self) -> bool {
+    /// Recomputes the content for the last held key; returns whether it changed.
+    fn recompute_content(&mut self) -> bool {
         let key = self.held.last().copied().unwrap_or(PeekKey::App);
-        let (text, conflicts) = self.text(key);
+        let (content, conflicts) = self.content_for(key);
         for conflict in conflicts {
             if !self.logged_conflicts.contains(&conflict) {
                 log::warn!("{conflict}");
                 self.logged_conflicts.insert(conflict);
             }
         }
-        if text == self.text {
+        if content == self.content {
             return false;
         }
-        self.text = text;
+        self.content = content;
         self.rendered = None;
         true
     }
 
-    /// What `key` shows, top to bottom: the error line, if any; for an App
-    /// without a Cheat sheet, its App id; then its Cheat sheet or the System
-    /// cheat sheet. Also returns the conflicts between Cheat sheets for the App.
-    fn text(&self, key: PeekKey) -> (String, Vec<String>) {
+    /// What `key` shows: the error line, if any; for an App without a Cheat
+    /// sheet, its App id; then its Cheat sheet or the System cheat sheet.
+    /// Also returns the conflicts between Cheat sheets for the App.
+    fn content_for(&self, key: PeekKey) -> (Content, Vec<String>) {
         let mut errors: Vec<String> = self
             .library
             .errors()
@@ -324,8 +337,8 @@ impl Core {
             .map(|e| e.to_string())
             .collect();
         let mut conflicts = Vec::new();
-        let mut app_line = None;
-        let mut body = None;
+        let mut content = Content::default();
+        let mut sheet = None;
         let app = match (key, &self.window) {
             (PeekKey::App, Some(window)) if !window.is_shell() => Some(window),
             _ => None,
@@ -334,24 +347,23 @@ impl Core {
             let found = self.library.find(window);
             conflicts = found.conflicts.iter().map(|e| e.to_string()).collect();
             errors.extend(conflicts.iter().cloned());
-            match found.sheet {
-                Some(sheet) => body = Some(sheet_text(sheet, self.system)),
-                None => app_line = Some(format!("No cheat sheet for {}", window.app_id())),
+            sheet = found.sheet;
+            if sheet.is_none() {
+                content.notice = Some(format!("No cheat sheet for {}", window.app_id()));
             }
         }
-        if body.is_none() {
-            match self.library.system(self.system) {
-                Some(sheet) => body = Some(sheet_text(sheet, self.system)),
+        if sheet.is_none() {
+            sheet = self.library.system(self.system);
+            if sheet.is_none() {
                 // First, so that the count of other problems cannot hide it.
-                None => errors.insert(0, format!("No system cheat sheet for {}", self.system)),
+                errors.insert(0, format!("No system cheat sheet for {}", self.system));
             }
         }
-        let parts: Vec<String> = [error_line(errors), app_line, body]
-            .into_iter()
-            .flatten()
-            .filter(|part| !part.is_empty())
-            .collect();
-        (parts.join("\n\n"), conflicts)
+        if let Some(sheet) = sheet {
+            fill_from_sheet(&mut content, sheet, self.system);
+        }
+        content.error = error_line(errors);
+        (content, conflicts)
     }
 
     /// While the Overlay is shown, replaces it with `frame`, or hides it when there is none.
@@ -368,26 +380,31 @@ impl Core {
         }
     }
 
-    /// The frame for the current monitors, rendering the text if its scale changed.
+    /// The frame for the current monitors, laying the content out and
+    /// rendering it again when the monitor changed.
     fn frame(&mut self) -> Option<Frame> {
-        // Placement comes later; until then the first monitor is used.
+        // Placement comes later; until then the area is the whole first monitor.
         let monitor = *self.monitors.first()?;
         let scale = monitor.scale.max(1);
-        let image = match &self.rendered {
-            Some((rendered_scale, image)) if *rendered_scale == scale => image.clone(),
+        let key = (monitor.width, monitor.height, scale);
+        let (rect, image) = match &self.rendered {
+            Some(r) if r.monitor == key => (r.rect, r.image.clone()),
             _ => {
-                let image = Rc::new(self.renderer.render(&self.text, scale));
-                self.rendered = Some((scale, image.clone()));
-                image
+                let layout = layout::layout(
+                    &self.content,
+                    monitor.width,
+                    monitor.height,
+                    BASE_SIZE,
+                    &mut self.renderer,
+                );
+                let image = Rc::new(self.renderer.render(&layout, self.content.palette, scale));
+                self.rendered = Some(Rendered {
+                    monitor: key,
+                    rect: layout.rect,
+                    image: image.clone(),
+                });
+                (layout.rect, image)
             }
-        };
-        let width = image.width / scale;
-        let height = image.height / scale;
-        let rect = Rect {
-            x: monitor.width.saturating_sub(width) / 2,
-            y: monitor.height.saturating_sub(height) / 2,
-            width,
-            height,
         };
         Some(Frame {
             monitor: monitor.id,
@@ -396,28 +413,48 @@ impl Core {
             image,
         })
     }
+
+    /// What the Overlay shows now, or would show on the next press.
+    #[cfg(test)]
+    fn content(&self) -> &Content {
+        &self.content
+    }
 }
 
-/// A Cheat sheet as a plain list: each Section's name, then its Shortcuts as
-/// `keys — title`. Shortcuts without keys for `system` are left out, and so are
-/// Sections left empty.
-fn sheet_text(sheet: &CheatSheet, system: System) -> String {
-    let sections: Vec<String> = sheet
+/// Puts the name, the colours and the Sections of `sheet` into `content`.
+/// Shortcuts without keys for `system` are left out, and so are Sections left empty.
+fn fill_from_sheet(content: &mut Content, sheet: &CheatSheet, system: System) {
+    content.title = Some(sheet.name.0.clone());
+    let colors = &sheet.colors;
+    let default = Palette::default();
+    let rgb = |c: Option<cheat_sheet::Color>, d: Rgb| c.map_or(d, |c| Rgb(c.0));
+    content.palette = Palette {
+        normal: rgb(colors.normal, default.normal),
+        highlight: rgb(colors.highlight, default.highlight),
+        outline: rgb(colors.outline, default.outline),
+    };
+    content.sections = sheet
         .sections
         .iter()
         .filter_map(|section| {
-            let lines: Vec<String> = section
+            let shortcuts: Vec<ShortcutView> = section
                 .shortcuts
                 .iter()
                 .filter_map(|shortcut| {
-                    let keys = shortcut.keys.on(system)?;
-                    Some(format!("  {keys} — {}", shortcut.title.0))
+                    Some(ShortcutView {
+                        keys: shortcut.keys.on(system)?.to_owned(),
+                        title: shortcut.title.0.clone(),
+                        description: shortcut.description.clone(),
+                        highlight: shortcut.highlight,
+                    })
                 })
                 .collect();
-            (!lines.is_empty()).then(|| format!("{}\n{}", section.name.0, lines.join("\n")))
+            (!shortcuts.is_empty()).then(|| SectionView {
+                name: section.name.0.clone(),
+                shortcuts,
+            })
         })
         .collect();
-    sections.join("\n\n")
 }
 
 #[cfg(test)]
@@ -482,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_is_centred_and_buffer_matches_rect() {
+    fn frame_is_the_content_inside_the_monitor_and_buffer_matches_rect() {
         let mut core = core_with_monitor();
         let frame = shown(core.handle(Event::PeekPressed));
         let Rect {
@@ -492,8 +529,12 @@ mod tests {
             height,
         } = frame.rect;
         assert!(width > 0 && height > 0);
-        assert_eq!(x, (1920 - width) / 2);
-        assert_eq!(y, (1080 - height) / 2);
+        assert!(x + width <= 1920 && y + height <= 1080);
+        assert!(
+            width < 1920 && height < 540,
+            "one line, not the whole monitor"
+        );
+        assert!(x.abs_diff((1920 - width) / 2) <= 1, "centred across");
         assert_eq!(frame.scale, 1);
         assert_eq!((frame.image.width, frame.image.height), (width, height));
     }
@@ -554,8 +595,41 @@ mod tests {
         }
     }
 
-    fn rendered(text: &str) -> Image {
-        Renderer::new().render(text, 1)
+    /// The content as text: the error line, the notice, the title, then each
+    /// Section's name and its Shortcuts as `keys — title`, with `*` before a Highlight.
+    fn summary(content: &Content) -> String {
+        let sections = content.sections.iter().map(|section| {
+            let lines: Vec<String> = section
+                .shortcuts
+                .iter()
+                .map(|s| {
+                    let mark = if s.highlight { "*" } else { " " };
+                    format!(" {mark}{} — {}", s.keys, s.title)
+                })
+                .collect();
+            format!("{}\n{}", section.name, lines.join("\n"))
+        });
+        let title = [
+            content.title.clone(),
+            Some(sections.collect::<Vec<_>>().join("\n\n")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+        [content.error.clone(), content.notice.clone(), Some(title)]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// Feeds `event` in, expects the Overlay to be shown, and returns what it shows.
+    fn showing(core: &mut Core, event: Event) -> String {
+        shown(core.handle(event));
+        summary(core.content())
     }
 
     /// The Overlay for an App without a Cheat sheet when there is no System cheat sheet either.
@@ -570,10 +644,9 @@ mod tests {
             core.handle(Event::AppChanged(Some(konsole("~ : bash")))),
             None
         );
-        let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
-            *frame.image,
-            rendered(&no_sheet("org.kde.konsole · org.kde.konsole · ~ : bash"))
+            showing(&mut core, Event::PeekPressed),
+            no_sheet("org.kde.konsole · org.kde.konsole · ~ : bash")
         );
     }
 
@@ -582,10 +655,9 @@ mod tests {
         let mut core = core_with_monitor();
         core.handle(Event::AppChanged(Some(konsole("~ : bash"))));
         shown(core.handle(Event::PeekPressed));
-        let frame = shown(core.handle(Event::AppChanged(Some(konsole("~ : vim")))));
         assert_eq!(
-            *frame.image,
-            rendered(&no_sheet("org.kde.konsole · org.kde.konsole · ~ : vim"))
+            showing(&mut core, Event::AppChanged(Some(konsole("~ : vim")))),
+            no_sheet("org.kde.konsole · org.kde.konsole · ~ : vim")
         );
         assert_eq!(core.handle(Event::PeekReleased), Some(Command::Hide));
     }
@@ -620,8 +692,7 @@ sections:
         title: Format document
 ";
 
-    const VS_CODE_TEXT: &str =
-        "General\n  Ctrl+Shift+P — Command palette\n\nEditing\n  Ctrl+Shift+I — Format document";
+    const VS_CODE_TEXT: &str = "Visual Studio Code\n\nGeneral\n  Ctrl+Shift+P — Command palette\n\nEditing\n  Ctrl+Shift+I — Format document";
 
     fn library(files: &[(&str, &str)]) -> Library {
         Library::parse(
@@ -644,31 +715,30 @@ sections:
             &[("code.yaml", VS_CODE)],
             window("com.visualstudio.code", "", ""),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+        assert_eq!(showing(&mut core, Event::PeekPressed), VS_CODE_TEXT);
     }
 
     #[test]
     fn the_resource_class_matches_ignoring_case() {
         let mut core = core_with(&[("code.yaml", VS_CODE)], window("code-oss", "code", "x"));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+        assert_eq!(showing(&mut core, Event::PeekPressed), VS_CODE_TEXT);
     }
 
     #[test]
     fn keys_of_another_system_do_not_match() {
         let mut core = core_with(&[("code.yaml", VS_CODE)], window("Code.exe", "", "t"));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(&no_sheet("Code.exe · — · t")));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            no_sheet("Code.exe · — · t")
+        );
     }
 
     #[test]
     fn without_a_cheat_sheet_the_app_id_is_shown() {
         let mut core = core_with(&[("code.yaml", VS_CODE)], konsole("~ : bash"));
-        let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
-            *frame.image,
-            rendered(&no_sheet("org.kde.konsole · org.kde.konsole · ~ : bash"))
+            showing(&mut core, Event::PeekPressed),
+            no_sheet("org.kde.konsole · org.kde.konsole · ~ : bash")
         );
     }
 
@@ -689,12 +759,16 @@ sections:
             &[("gmail.yaml", gmail)],
             window("firefox", "", "Inbox - Gmail"),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered("Mail\n  C — Compose"));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            "Gmail\n\nMail\n  C — Compose"
+        );
         core.handle(Event::PeekReleased);
         core.handle(Event::AppChanged(Some(window("firefox", "", "News"))));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(&no_sheet("firefox · — · News")));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            no_sheet("firefox · — · News")
+        );
     }
 
     #[test]
@@ -703,24 +777,18 @@ sections:
             &[("code.yaml", VS_CODE), ("bad.yaml", "format: 1\n")],
             window("com.visualstudio.code", "", ""),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
-            *frame.image,
-            rendered(&format!(
-                "cheat-sheets/bad.yaml:1:1 — missing field `name`\n\n{VS_CODE_TEXT}"
-            ))
+            showing(&mut core, Event::PeekPressed),
+            format!("cheat-sheets/bad.yaml:1:1 — missing field `name`\n\n{VS_CODE_TEXT}")
         );
     }
 
     #[test]
     fn a_load_error_is_shown_above_the_app_id() {
         let mut core = core_with(&[("bad.yaml", "format: 1\n")], window("x", "y", "z"));
-        let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
-            *frame.image,
-            rendered(
-                "No system cheat sheet for KDE (+1 more error)\n\nNo cheat sheet for x · y · z"
-            )
+            showing(&mut core, Event::PeekPressed),
+            "No system cheat sheet for KDE (+1 more error)\n\nNo cheat sheet for x · y · z"
         );
     }
 
@@ -728,9 +796,13 @@ sections:
     fn cheat_sheets_loaded_while_shown_update_the_overlay() {
         let mut core = core_with(&[], window("com.visualstudio.code", "", ""));
         shown(core.handle(Event::PeekPressed));
-        let frame =
-            shown(core.handle(Event::CheatSheetsLoaded(library(&[("code.yaml", VS_CODE)]))));
-        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+        assert_eq!(
+            showing(
+                &mut core,
+                Event::CheatSheetsLoaded(library(&[("code.yaml", VS_CODE)]))
+            ),
+            VS_CODE_TEXT
+        );
     }
 
     #[test]
@@ -742,8 +814,10 @@ sections:
             resource_class: "steam".into(),
         };
         core.handle(Event::AppChanged(Some(window)));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(&no_sheet("— · steam · —")));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            no_sheet("— · steam · —")
+        );
     }
 
     const KDE_SYSTEM: &str = "format: 1
@@ -755,7 +829,7 @@ sections:
       - {keys: Meta+Up, title: Maximize}
 ";
 
-    const KDE_SYSTEM_TEXT: &str = "Windows\n  Meta+Up — Maximize";
+    const KDE_SYSTEM_TEXT: &str = "KDE Plasma\n\nWindows\n  Meta+Up — Maximize";
 
     #[test]
     fn without_a_cheat_sheet_the_app_id_is_shown_above_the_system_cheat_sheet() {
@@ -763,12 +837,11 @@ sections:
             &[("code.yaml", VS_CODE), ("kde.yaml", KDE_SYSTEM)],
             konsole("~ : bash"),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
-            *frame.image,
-            rendered(&format!(
+            showing(&mut core, Event::PeekPressed),
+            format!(
                 "No cheat sheet for org.kde.konsole · org.kde.konsole · ~ : bash\n\n{KDE_SYSTEM_TEXT}"
-            ))
+            )
         );
     }
 
@@ -776,8 +849,7 @@ sections:
     fn without_an_active_window_the_system_cheat_sheet_is_shown() {
         let mut core = core_with(&[("kde.yaml", KDE_SYSTEM)], konsole("~ : bash"));
         core.handle(Event::AppChanged(None));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        assert_eq!(showing(&mut core, Event::PeekPressed), KDE_SYSTEM_TEXT);
     }
 
     #[test]
@@ -786,8 +858,7 @@ sections:
             &[("kde.yaml", KDE_SYSTEM)],
             window("org.kde.plasmashell", "plasmashell", "Desktop — Plasma"),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        assert_eq!(showing(&mut core, Event::PeekPressed), KDE_SYSTEM_TEXT);
     }
 
     #[test]
@@ -797,8 +868,7 @@ sections:
             &[("kde.yaml", KDE_SYSTEM), ("shell.yaml", shell)],
             window("", "plasmashell", ""),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        assert_eq!(showing(&mut core, Event::PeekPressed), KDE_SYSTEM_TEXT);
     }
 
     #[test]
@@ -806,8 +876,10 @@ sections:
         let windows = "format: 1\nname: Windows\nsystem: windows\nsections: []\n";
         let mut core = core_with(&[("windows.yaml", windows)], konsole(""));
         core.handle(Event::AppChanged(None));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered("No system cheat sheet for KDE"));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            "No system cheat sheet for KDE"
+        );
     }
 
     #[test]
@@ -816,11 +888,12 @@ sections:
             &[("code.yaml", VS_CODE), ("kde.yaml", KDE_SYSTEM)],
             window("com.visualstudio.code", "", ""),
         );
-        let frame = shown(core.handle(Event::SystemPeekPressed));
-        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        assert_eq!(
+            showing(&mut core, Event::SystemPeekPressed),
+            KDE_SYSTEM_TEXT
+        );
         assert_eq!(core.handle(Event::SystemPeekReleased), Some(Command::Hide));
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
+        assert_eq!(showing(&mut core, Event::PeekPressed), VS_CODE_TEXT);
     }
 
     #[test]
@@ -830,13 +903,16 @@ sections:
             window("com.visualstudio.code", "", ""),
         );
         shown(core.handle(Event::PeekPressed));
-        let frame = shown(core.handle(Event::SystemPeekPressed));
-        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        assert_eq!(
+            showing(&mut core, Event::SystemPeekPressed),
+            KDE_SYSTEM_TEXT
+        );
         // Releasing the later key brings back the one still held.
-        let frame = shown(core.handle(Event::SystemPeekReleased));
-        assert_eq!(*frame.image, rendered(VS_CODE_TEXT));
-        let frame = shown(core.handle(Event::SystemPeekPressed));
-        assert_eq!(*frame.image, rendered(KDE_SYSTEM_TEXT));
+        assert_eq!(showing(&mut core, Event::SystemPeekReleased), VS_CODE_TEXT);
+        assert_eq!(
+            showing(&mut core, Event::SystemPeekPressed),
+            KDE_SYSTEM_TEXT
+        );
         // Releasing the earlier key keeps the later one.
         assert_eq!(core.handle(Event::PeekReleased), None);
         assert_eq!(core.handle(Event::SystemPeekReleased), Some(Command::Hide));
@@ -850,10 +926,17 @@ sections:
             &[("a-firefox.yaml", firefox), ("z-gmail.yaml", gmail)],
             window("firefox", "", "Inbox - Gmail"),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(*frame.image, rendered("Mail\n  C — Compose"));
-        let frame = shown(core.handle(Event::AppChanged(Some(window("firefox", "", "News")))));
-        assert_eq!(*frame.image, rendered("Tabs\n  Ctrl+T — New tab"));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            "Gmail\n\nMail\n  C — Compose"
+        );
+        assert_eq!(
+            showing(
+                &mut core,
+                Event::AppChanged(Some(window("firefox", "", "News")))
+            ),
+            "Firefox\n\nTabs\n  Ctrl+T — New tab"
+        );
     }
 
     #[test]
@@ -867,24 +950,22 @@ sections:
             ],
             window("com.visualstudio.code", "", ""),
         );
-        let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
-            *frame.image,
-            rendered(&format!(
+            showing(&mut core, Event::PeekPressed),
+            format!(
                 "cheat-sheets/bad.yaml:1:1 — missing field `name` (+1 more error)\n\n{VS_CODE_TEXT}"
-            ))
+            )
         );
         core.handle(Event::PeekReleased);
         core.handle(Event::CheatSheetsLoaded(library(&[
             ("a.yaml", VS_CODE),
             ("b.yaml", VS_CODE),
         ])));
-        let frame = shown(core.handle(Event::PeekPressed));
         assert_eq!(
-            *frame.image,
-            rendered(&format!(
+            showing(&mut core, Event::PeekPressed),
+            format!(
                 "cheat-sheets/b.yaml — ignored: cheat-sheets/a.yaml is for the same app\n\n{VS_CODE_TEXT}"
-            ))
+            )
         );
     }
 
@@ -906,5 +987,62 @@ sections:
                     > 1
             );
         }
+    }
+
+    #[test]
+    fn the_overlay_takes_the_colours_of_the_cheat_sheet_one_by_one() {
+        let mut core = core_with(
+            &[("code.yaml", VS_CODE)],
+            window("com.visualstudio.code", "", ""),
+        );
+        shown(core.handle(Event::PeekPressed));
+        assert_eq!(core.content().palette, Palette::default());
+        assert_eq!(
+            Palette::default(),
+            Palette {
+                normal: Rgb([0xff, 0xff, 0xff]),
+                highlight: Rgb([0xff, 0xd2, 0x3f]),
+                outline: Rgb([0, 0, 0]),
+            }
+        );
+        core.handle(Event::PeekReleased);
+        let coloured = VS_CODE.replace("sections:", "colors: {highlight: \"#00ff00\"}\nsections:");
+        core.handle(Event::CheatSheetsLoaded(library(&[(
+            "code.yaml",
+            &coloured,
+        )])));
+        shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            core.content().palette,
+            Palette {
+                highlight: Rgb([0, 0xff, 0]),
+                ..Palette::default()
+            }
+        );
+    }
+
+    #[test]
+    fn highlights_and_long_descriptions_reach_the_overlay() {
+        let sheet = "format: 1\nname: Blender\nmatch: {kde: {desktop_file: [blender]}}\nsections:\n  - name: Modeling\n    shortcuts:\n      - {keys: Ctrl+R, title: Loop cut, description: Adds an edge loop., highlight: true}\n      - {keys: G, title: Grab}\n";
+        let mut core = core_with(&[("blender.yaml", sheet)], window("blender", "", ""));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            "Blender\n\nModeling\n *Ctrl+R — Loop cut\n  G — Grab"
+        );
+        let shortcut = &core.content().sections[0].shortcuts[0];
+        assert_eq!(shortcut.description.as_deref(), Some("Adds an edge loop."));
+    }
+
+    #[test]
+    fn a_change_of_monitor_size_lays_the_overlay_out_again() {
+        let mut core = core_with_monitor();
+        let small = shown(core.handle(Event::PeekPressed));
+        let large = shown(core.handle(Event::MonitorsChanged(vec![monitor(7, 3840, 2160, 1)])));
+        assert!(
+            large.rect.x > small.rect.x,
+            "{:?} {:?}",
+            small.rect,
+            large.rect
+        );
     }
 }
