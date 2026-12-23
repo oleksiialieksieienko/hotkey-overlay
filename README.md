@@ -5,7 +5,7 @@ Shows the keyboard shortcuts of the app you are working in while you hold a key.
 - Hold the **Peek key** (ScrollLock): the Cheat sheet of the current App.
 - Hold the **System peek key** (Pause): the System cheat sheet, with the shortcuts of KDE Plasma itself. It also appears when the App has no Cheat sheet yet.
 
-Cheat sheets are YAML files you write yourself. Only the System cheat sheets come with the program.
+Cheat sheets are YAML files: [ask your AI agent](#ask-your-ai-agent) for one, or write it yourself. Only the System cheat sheets come with the program.
 
 Hotkey Overlay runs on KDE Plasma 6.8 or later on Wayland, with xdg-desktop-portal 1.21 or later. Windows 11 is planned.
 
@@ -73,6 +73,24 @@ The running program picks up the new keys at once. This is also the way to bind 
 
 To show the Overlay with a tap instead of holding the key, set `allow_toggle: true` in [Settings](schema/settings-format.md).
 
+## Ask your AI agent
+
+For now, configuration is AI first. `install` puts a [skill](skill/SKILL.md) in the configuration folder that tells an agent how to write Cheat sheets and Settings. Start your agent there, for example Claude Code:
+
+```sh
+cd ~/.config/hotkey-overlay && claude
+```
+
+Then ask for what you want:
+
+> Make a cheat sheet for Dolphin. I mostly split the view and rename files.
+
+The agent asks what matters to you, looks up the App's documentation and shows you a list of Shortcuts. It writes the file once you agree, and checks it with `hotkey-overlay check`.
+
+The skill is in `.claude/skills/`, where Claude Code looks, and in `.agents/skills/`, where Codex and other agents do. It has not been tried with Codex yet.
+
+You can always edit the files by hand instead, as described below.
+
 ## Configuration folder
 
 Everything you write is in `~/.config/hotkey-overlay/` (or `$XDG_CONFIG_HOME/hotkey-overlay/`):
@@ -81,6 +99,8 @@ Everything you write is in `~/.config/hotkey-overlay/` (or `$XDG_CONFIG_HOME/hot
 settings.yaml     optional: font size, colours, tap to toggle
 cheat-sheets/     your Cheat sheets, subfolders allowed
 schema/           written by install: schemas and descriptions of both formats
+.agents/skills/hotkey-overlay/   written by install: the skill for AI agents
+.claude/skills/hotkey-overlay/   the same skill, for Claude Code
 ```
 
 - How to write a Cheat sheet: [cheat-sheet-format.md](schema/cheat-sheet-format.md). To learn what to put in `match`, hold the Peek key in an App without a Cheat sheet: the Overlay shows its App id.
@@ -103,7 +123,7 @@ ln -s ~/Sync/hotkey-overlay ~/.config/hotkey-overlay
 Then start Hotkey Overlay from the application menu. On another computer, make the link before the first `install`; if there is a configuration folder already, move it away first.
 
 - Edits, `git pull` and cloud sync are picked up without a restart. After you point the link at another folder, start Hotkey Overlay from the menu again: the new copy replaces the running one.
-- `install` rewrites `schema/`, so in git those files change when you update the program.
+- `install` rewrites `schema/` and the two `skills/hotkey-overlay/` folders, so in git those files change when you update the program. Other skills next to them stay as they are.
 
 ## Programs in a terminal
 

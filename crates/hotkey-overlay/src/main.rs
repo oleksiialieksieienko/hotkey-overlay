@@ -11,8 +11,8 @@ the system cheat sheet while the System peek key is held.
 Commands:
   install        Install this binary for the current user, start it now and
                  with every session, in place of the running copy; also
-                 write the schemas and, the first time, the system cheat
-                 sheets to the configuration folder
+                 write the schemas, the skill for AI agents and, the first
+                 time, the system cheat sheets to the configuration folder
   uninstall      Stop the running copy and remove the installed files;
                  settings and cheat sheets stay
   quit           Stop the running copy
