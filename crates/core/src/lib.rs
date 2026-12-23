@@ -12,6 +12,7 @@ mod cheat_sheet;
 mod config;
 mod layout;
 mod library;
+mod placement;
 mod render;
 #[cfg(test)]
 mod schema_files;
@@ -51,10 +52,14 @@ const EMPTY_FIELD: &str = "—";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MonitorId(pub u32);
 
-/// A monitor as the platform reports it.
+/// A monitor as the platform reports it. The first monitor in the list the
+/// platform gives is taken as the primary one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitor {
     pub id: MonitorId,
+    /// Logical position of the top-left corner in the global desktop space.
+    pub x: i32,
+    pub y: i32,
     /// Logical width in pixels.
     pub width: u32,
     /// Logical height in pixels.
@@ -91,6 +96,8 @@ pub struct WindowGeometry {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    /// Whether the window is maximized or full screen.
+    pub maximized: bool,
 }
 
 /// The active window as the platform reports it.
@@ -179,6 +186,16 @@ pub struct Frame {
     pub image: Rc<Image>,
 }
 
+impl Frame {
+    /// Whether `other` puts the same buffer in the same place. The scale needs
+    /// no check: another scale means another rendered image.
+    fn same_as(&self, other: &Frame) -> bool {
+        self.monitor == other.monitor
+            && self.rect == other.rect
+            && Rc::ptr_eq(&self.image, &other.image)
+    }
+}
+
 /// Output to the platform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -208,10 +225,19 @@ struct Press {
     toggles_on: bool,
 }
 
-/// The content laid out and rendered for one monitor.
+/// The width and height of a placement area in logical pixels, and the scale of its monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AreaSize {
+    width: u32,
+    height: u32,
+    scale: u32,
+}
+
+/// The content laid out and rendered for one placement area.
 struct Rendered {
-    /// Width, height and scale of the monitor it was laid out for.
-    monitor: (u32, u32, u32),
+    /// What it was laid out and rendered for.
+    size: AreaSize,
+    /// Where the content is, relative to the area.
     rect: Rect,
     image: Rc<Image>,
 }
@@ -236,7 +262,10 @@ pub struct Core {
     /// library, so that each is logged once.
     logged_conflicts: HashSet<String>,
     monitors: Vec<Monitor>,
-    visible: bool,
+    /// The frame on screen; `None` while the Overlay is hidden.
+    on_screen: Option<Frame>,
+    /// Where the Overlay went last; with no App it stays there.
+    placement: Option<placement::Placement>,
     /// The content as last rendered.
     rendered: Option<Rendered>,
 }
@@ -255,7 +284,8 @@ impl Core {
             content: Content::default(),
             logged_conflicts: HashSet::new(),
             monitors: Vec::new(),
-            visible: false,
+            on_screen: None,
+            placement: None,
             rendered: None,
         };
         core.recompute_content();
@@ -304,13 +334,12 @@ impl Core {
                         return self.hide();
                     }
                 }
-                let changed = self.recompute_content();
-                if !changed && !resized {
-                    return None;
+                if self.recompute_content() || resized {
+                    // The font size is not part of the content: lay it out again.
+                    self.rendered = None;
                 }
-                // The font size is not part of the content: lay it out again.
-                self.rendered = None;
-                let frame = if self.visible { self.frame() } else { None };
+                // `min_side_percent` may have changed the placement.
+                let frame = if self.visible() { self.frame() } else { None };
                 self.redraw(frame)
             }
         }
@@ -330,14 +359,14 @@ impl Core {
             toggles_on: !toggles_off,
         });
         let changed = self.recompute_content();
-        if self.visible && !changed {
+        if self.visible() && !changed {
             return None;
         }
         let Some(frame) = self.frame() else {
             log::warn!("Peek key pressed, but no monitor is known yet");
             return None;
         };
-        self.visible = true;
+        self.on_screen = Some(frame.clone());
         Some(Command::Show(frame))
     }
 
@@ -349,7 +378,7 @@ impl Core {
         self.held.retain(|p| p.key != key);
         let tap = now.saturating_duration_since(press.at) < LONGEST_TAP;
         // Only what got on screen stays: without a monitor nothing did.
-        if press.toggles_on && tap && self.visible && self.settings.settings.allow_toggle {
+        if press.toggles_on && tap && self.visible() && self.settings.settings.allow_toggle {
             self.toggled = Some(key);
         }
         if self.held.is_empty() && self.toggled.is_none() {
@@ -370,21 +399,22 @@ impl Core {
     fn hide(&mut self) -> Option<Command> {
         // Prepare the content of the Peek key; it is rendered on the next press.
         self.recompute_content();
-        if !self.visible {
-            return None;
-        }
-        self.visible = false;
+        self.on_screen.take()?;
         Some(Command::Hide)
     }
 
-    /// Recomputes the content; while shown, redraws it at once, otherwise on the next press.
+    /// Recomputes the content and the placement; while shown, redraws what
+    /// changed at once, otherwise on the next press.
     fn refresh(&mut self) -> Option<Command> {
-        if !self.recompute_content() {
-            return None;
-        }
+        self.recompute_content();
         // Titles can change often; while hidden, render on the next press.
-        let frame = if self.visible { self.frame() } else { None };
+        let frame = if self.visible() { self.frame() } else { None };
         self.redraw(frame)
+    }
+
+    /// Whether the Overlay is on screen.
+    fn visible(&self) -> bool {
+        self.on_screen.is_some()
     }
 
     /// The key whose content the Overlay shows: the last held, else the one toggled on.
@@ -454,42 +484,59 @@ impl Core {
         (content, conflicts)
     }
 
-    /// While the Overlay is shown, replaces it with `frame`, or hides it when there is none.
+    /// While the Overlay is shown, replaces it with `frame` if that differs
+    /// from what is on screen, or hides it when there is no frame.
     fn redraw(&mut self, frame: Option<Frame>) -> Option<Command> {
-        if !self.visible {
+        if !self.visible() {
             return None;
         }
         match frame {
-            Some(frame) => Some(Command::Show(frame)),
+            Some(frame) => {
+                if self.on_screen.as_ref().is_some_and(|s| s.same_as(&frame)) {
+                    return None;
+                }
+                self.on_screen = Some(frame.clone());
+                Some(Command::Show(frame))
+            }
             None => {
                 // Nowhere to show it: a later monitor must not bring it back.
                 self.toggled = None;
-                self.visible = false;
+                self.on_screen = None;
                 Some(Command::Hide)
             }
         }
     }
 
-    /// The frame for the current monitors, laying the content out and
-    /// rendering it again when the monitor changed.
+    /// The frame for the current monitors and active window, laying the
+    /// content out and rendering it again when the area changed in size.
     fn frame(&mut self) -> Option<Frame> {
-        // Placement comes later; until then the area is the whole first monitor.
-        let monitor = *self.monitors.first()?;
-        let scale = monitor.scale.max(1);
-        let key = (monitor.width, monitor.height, scale);
+        let placement = placement::place(
+            &self.monitors,
+            self.window.as_ref(),
+            self.settings.settings.min_side_percent,
+            self.placement,
+        )?;
+        self.placement = Some(placement);
+        let area = placement.area;
+        let scale = placement.monitor.scale.max(1);
+        let size = AreaSize {
+            width: area.width,
+            height: area.height,
+            scale,
+        };
         let (rect, image) = match &self.rendered {
-            Some(r) if r.monitor == key => (r.rect, r.image.clone()),
+            Some(r) if r.size == size => (r.rect, r.image.clone()),
             _ => {
                 let layout = layout::layout(
                     &self.content,
-                    monitor.width,
-                    monitor.height,
+                    area.width,
+                    area.height,
                     self.settings.settings.font_size as f32,
                     &mut self.renderer,
                 );
                 let image = Rc::new(self.renderer.render(&layout, self.content.palette, scale));
                 self.rendered = Some(Rendered {
-                    monitor: key,
+                    size,
                     rect: layout.rect,
                     image: image.clone(),
                 });
@@ -497,8 +544,12 @@ impl Core {
             }
         };
         Some(Frame {
-            monitor: monitor.id,
-            rect,
+            monitor: placement.monitor.id,
+            rect: Rect {
+                x: area.x + rect.x,
+                y: area.y + rect.y,
+                ..rect
+            },
             scale,
             image,
         })
@@ -557,6 +608,8 @@ mod tests {
     fn monitor(id: u32, width: u32, height: u32, scale: u32) -> Monitor {
         Monitor {
             id: MonitorId(id),
+            x: 0,
+            y: 0,
             width,
             height,
             scale,
@@ -671,6 +724,269 @@ mod tests {
         assert_eq!(core.handle(Event::PeekReleased), None);
     }
 
+    /// Konsole at `x`..`x + width` of the global space, the full height of a 1080-high monitor.
+    fn konsole_at(monitor: Option<u32>, x: i32, width: u32) -> ActiveWindow {
+        let mut window = konsole("~ : bash");
+        window.geometry = WindowGeometry {
+            monitor: monitor.map(MonitorId),
+            x,
+            y: 0,
+            width,
+            height: 1080,
+            maximized: false,
+        };
+        window
+    }
+
+    /// The left and right edges of the frame's rectangle.
+    fn columns(frame: &Frame) -> (u32, u32) {
+        (frame.rect.x, frame.rect.x + frame.rect.width)
+    }
+
+    #[test]
+    fn one_monitor_shows_the_overlay_in_the_strip_right_of_the_window() {
+        let mut core = core_with_monitor();
+        core.handle(Event::AppChanged(Some(konsole_at(Some(7), 0, 800))));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(frame.monitor, MonitorId(7));
+        let (left, right) = columns(&frame);
+        assert!(left >= 800 && right <= 1920, "{left}..{right}");
+        let middle = (left + right) / 2;
+        assert!(
+            middle.abs_diff((800 + 1920) / 2) <= 1,
+            "centred in the strip"
+        );
+    }
+
+    /// A core on one 1920×1080 monitor with `min_side_percent` set, and `window` active.
+    fn core_placing(min_side_percent: u32, window: ActiveWindow) -> Core {
+        let mut core = core_with_monitor();
+        core.handle(Event::SettingsLoaded(LoadedSettings {
+            settings: Settings {
+                min_side_percent,
+                ..Settings::default()
+            },
+            error: None,
+        }));
+        core.handle(Event::AppChanged(Some(window)));
+        core
+    }
+
+    /// Whether the frame is laid out over the whole 1920-wide monitor.
+    fn covers_the_screen(frame: &Frame) -> bool {
+        let (left, right) = columns(frame);
+        ((left + right) / 2).abs_diff(960) <= 1
+    }
+
+    #[test]
+    fn one_monitor_shows_the_overlay_in_the_strip_left_of_the_window() {
+        let mut core = core_placing(33, konsole_at(Some(7), 1000, 900));
+        let (left, right) = columns(&shown(core.handle(Event::PeekPressed)));
+        assert!(right <= 1000, "{left}..{right}");
+        assert!(
+            ((left + right) / 2).abs_diff(500) <= 1,
+            "centred in the strip"
+        );
+    }
+
+    #[test]
+    fn a_maximized_window_gets_the_overlay_over_the_whole_screen() {
+        let mut window = konsole_at(Some(7), 0, 800);
+        window.geometry.maximized = true;
+        let mut core = core_placing(33, window);
+        assert!(covers_the_screen(&shown(core.handle(Event::PeekPressed))));
+    }
+
+    #[test]
+    fn a_strip_narrower_than_min_side_percent_gives_the_whole_screen() {
+        // Strips of 400 and 300 px, both under 33 % of 1920 (633 px).
+        let mut core = core_placing(33, konsole_at(Some(7), 400, 1220));
+        assert!(covers_the_screen(&shown(core.handle(Event::PeekPressed))));
+    }
+
+    #[test]
+    fn min_side_percent_0_takes_any_strip() {
+        let mut core = core_placing(0, konsole_at(Some(7), 0, 1700));
+        let (left, right) = columns(&shown(core.handle(Event::PeekPressed)));
+        assert!(left >= 1700 && right <= 1920, "{left}..{right}");
+    }
+
+    #[test]
+    fn min_side_percent_0_with_no_strip_at_all_gives_the_whole_screen() {
+        let mut core = core_placing(0, konsole_at(Some(7), 0, 1920));
+        assert!(covers_the_screen(&shown(core.handle(Event::PeekPressed))));
+    }
+
+    #[test]
+    fn min_side_percent_100_always_gives_the_whole_screen() {
+        let mut core = core_placing(100, konsole_at(Some(7), 0, 100));
+        assert!(covers_the_screen(&shown(core.handle(Event::PeekPressed))));
+    }
+
+    #[test]
+    fn room_above_and_below_the_window_is_ignored() {
+        let mut window = konsole_at(Some(7), 100, 1720);
+        window.geometry.y = 400;
+        window.geometry.height = 200;
+        let mut core = core_placing(33, window);
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert!(covers_the_screen(&frame), "{:?}", frame.rect);
+    }
+
+    #[test]
+    fn a_window_partly_off_the_monitor_leaves_the_strip_on_the_other_side() {
+        let mut core = core_placing(33, konsole_at(Some(7), -300, 900));
+        let (left, right) = columns(&shown(core.handle(Event::PeekPressed)));
+        assert!(left >= 600 && right <= 1920, "{left}..{right}");
+        assert!(((left + right) / 2).abs_diff(1260) <= 1);
+    }
+
+    #[test]
+    fn the_window_moving_while_shown_moves_the_overlay_to_the_other_strip() {
+        let mut core = core_placing(33, konsole_at(Some(7), 0, 800));
+        shown(core.handle(Event::PeekPressed));
+        let frame = shown(core.handle(Event::AppChanged(Some(konsole_at(Some(7), 1120, 800)))));
+        let (left, right) = columns(&frame);
+        assert!(right <= 1120, "{left}..{right}");
+    }
+
+    #[test]
+    fn the_window_moving_without_changing_the_placement_redraws_nothing() {
+        let mut core = core_placing(33, konsole_at(Some(7), 0, 800));
+        shown(core.handle(Event::PeekPressed));
+        let mut taller = konsole_at(Some(7), 0, 800);
+        taller.geometry.height = 500;
+        assert_eq!(core.handle(Event::AppChanged(Some(taller))), None);
+    }
+
+    #[test]
+    fn min_side_percent_changing_while_shown_places_the_overlay_again() {
+        let mut core = core_placing(33, konsole_at(Some(7), 0, 1500));
+        assert!(covers_the_screen(&shown(core.handle(Event::PeekPressed))));
+        let frame = shown(core.handle(Event::SettingsLoaded(LoadedSettings {
+            settings: Settings {
+                min_side_percent: 20,
+                ..Settings::default()
+            },
+            error: None,
+        })));
+        assert!(columns(&frame).0 >= 1500);
+    }
+
+    /// A core with 1920×1080 monitors side by side, ids 1, 2, … from the left.
+    fn core_with_monitors(count: u32) -> Core {
+        let mut core = Core::new(System::Kde);
+        let monitors = (0..count)
+            .map(|i| Monitor {
+                x: 1920 * i as i32,
+                ..monitor(i + 1, 1920, 1080, 1)
+            })
+            .collect();
+        core.handle(Event::MonitorsChanged(monitors));
+        core
+    }
+
+    /// Konsole on monitor `id` of [`core_with_monitors`], 800 px wide at its left edge.
+    fn konsole_on(id: u32) -> ActiveWindow {
+        konsole_at(Some(id), 1920 * (id as i32 - 1), 800)
+    }
+
+    /// The monitor the Overlay goes on when `window` becomes active while it is shown.
+    fn monitor_after(core: &mut Core, window: Option<ActiveWindow>) -> Option<MonitorId> {
+        match core.handle(Event::AppChanged(window)) {
+            Some(Command::Show(frame)) => Some(frame.monitor),
+            None => None,
+            other => panic!("expected Show or nothing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn two_monitors_show_the_overlay_on_the_one_without_the_window() {
+        let mut core = core_with_monitors(2);
+        core.handle(Event::AppChanged(Some(konsole_on(1))));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(frame.monitor, MonitorId(2));
+        assert!(covers_the_screen(&frame), "the whole monitor, not a strip");
+        assert_eq!(
+            monitor_after(&mut core, Some(konsole_on(2))),
+            Some(MonitorId(1))
+        );
+    }
+
+    #[test]
+    fn more_than_two_monitors_use_the_primary_or_else_the_first_other() {
+        let mut core = core_with_monitors(3);
+        core.handle(Event::AppChanged(Some(konsole_on(3))));
+        assert_eq!(shown(core.handle(Event::PeekPressed)).monitor, MonitorId(1));
+        assert_eq!(
+            monitor_after(&mut core, Some(konsole_on(1))),
+            Some(MonitorId(2))
+        );
+        assert_eq!(
+            monitor_after(&mut core, Some(konsole_on(2))),
+            Some(MonitorId(1))
+        );
+    }
+
+    #[test]
+    fn a_window_on_an_unknown_monitor_is_found_by_its_position() {
+        let mut core = core_with_monitors(2);
+        let mut window = konsole_on(1);
+        window.geometry.monitor = None;
+        core.handle(Event::AppChanged(Some(window)));
+        assert_eq!(shown(core.handle(Event::PeekPressed)).monitor, MonitorId(2));
+    }
+
+    #[test]
+    fn no_app_leaves_the_overlay_where_it_was_on_two_monitors() {
+        let mut core = core_with_monitors(2);
+        core.handle(Event::AppChanged(Some(konsole_on(2))));
+        assert_eq!(shown(core.handle(Event::PeekPressed)).monitor, MonitorId(1));
+        // The System cheat sheet replaces the App id, so the Overlay is redrawn in place.
+        assert_eq!(monitor_after(&mut core, None), Some(MonitorId(1)));
+        core.handle(Event::PeekReleased);
+        assert_eq!(shown(core.handle(Event::PeekPressed)).monitor, MonitorId(1));
+    }
+
+    #[test]
+    fn no_app_moves_the_overlay_to_the_primary_monitor_when_its_own_is_gone() {
+        let mut core = core_with_monitors(3);
+        core.handle(Event::AppChanged(Some(konsole_on(1))));
+        assert_eq!(shown(core.handle(Event::PeekPressed)).monitor, MonitorId(2));
+        core.handle(Event::AppChanged(None));
+        let frame = shown(core.handle(Event::MonitorsChanged(vec![
+            monitor(1, 1920, 1080, 1),
+            Monitor {
+                x: 3840,
+                ..monitor(3, 1920, 1080, 1)
+            },
+        ])));
+        assert_eq!(frame.monitor, MonitorId(1));
+    }
+
+    #[test]
+    fn the_shell_counts_as_no_app_for_placement() {
+        let mut core = core_with_monitors(2);
+        core.handle(Event::AppChanged(Some(konsole_on(1))));
+        assert_eq!(shown(core.handle(Event::PeekPressed)).monitor, MonitorId(2));
+        let mut desktop = window("org.kde.plasmashell", "plasmashell", "");
+        desktop.geometry = konsole_on(2).geometry;
+        assert_eq!(monitor_after(&mut core, Some(desktop)), Some(MonitorId(2)));
+    }
+
+    #[test]
+    fn no_app_leaves_the_overlay_in_its_strip_on_one_monitor() {
+        let mut core = core_placing(33, konsole_at(Some(7), 0, 800));
+        let before = shown(core.handle(Event::PeekPressed));
+        let after = shown(core.handle(Event::AppChanged(None)));
+        let (left, right) = columns(&after);
+        assert!(
+            ((left + right) / 2).abs_diff((800 + 1920) / 2) <= 1,
+            "still centred in the strip right of where the window was: {left}..{right}"
+        );
+        assert_eq!(after.monitor, before.monitor);
+    }
+
     fn konsole(title: &str) -> ActiveWindow {
         ActiveWindow {
             keys: AppKeys::Kde {
@@ -684,6 +1000,7 @@ mod tests {
                 y: 0,
                 width: 800,
                 height: 600,
+                maximized: false,
             },
         }
     }

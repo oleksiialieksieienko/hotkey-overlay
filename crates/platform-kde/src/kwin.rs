@@ -192,8 +192,9 @@ fn write_script(service: &str) -> Result<PathBuf, Error> {
 }
 
 /// What the script sends about the active window: KWin property names, the
-/// frame geometry in logical pixels (fractional since KWin 6) and the name of
-/// its output, which is the `wl_output` name.
+/// frame geometry in logical pixels (fractional since KWin 6), the name of
+/// its output, which is the `wl_output` name, and whether it is maximized or
+/// full screen.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowMessage {
@@ -205,6 +206,7 @@ struct WindowMessage {
     y: f64,
     width: f64,
     height: f64,
+    maximized: bool,
 }
 
 /// Turns a message of the script into the active window; `null` means none.
@@ -228,6 +230,7 @@ pub fn parse(
             y: message.y.round() as i32,
             width: message.width.round().max(0.0) as u32,
             height: message.height.round().max(0.0) as u32,
+            maximized: message.maximized,
         },
     }))
 }
@@ -245,7 +248,8 @@ mod tests {
     #[test]
     fn parses_the_active_window() {
         let json = r#"{"desktopFileName":"org.kde.konsole","resourceClass":"org.kde.konsole",
-            "caption":"~ : bash","output":"DP-1","x":100,"y":-20.4,"width":800.6,"height":600}"#;
+            "caption":"~ : bash","output":"DP-1","x":100,"y":-20.4,"width":800.6,"height":600,
+            "maximized":false}"#;
         assert_eq!(
             parse(json, dp1).unwrap(),
             Some(ActiveWindow {
@@ -260,6 +264,7 @@ mod tests {
                     y: -20,
                     width: 801,
                     height: 600,
+                    maximized: false,
                 },
             })
         );
@@ -273,7 +278,7 @@ mod tests {
     #[test]
     fn unknown_output_leaves_the_monitor_unknown() {
         let json = r#"{"desktopFileName":"","resourceClass":"steam","caption":"Steam",
-            "output":"HDMI-A-1","x":0,"y":0,"width":10,"height":10}"#;
+            "output":"HDMI-A-1","x":0,"y":0,"width":10,"height":10,"maximized":false}"#;
         let window = parse(json, dp1).unwrap().unwrap();
         assert_eq!(window.geometry.monitor, None);
     }
@@ -281,7 +286,14 @@ mod tests {
     #[test]
     fn message_without_a_field_is_an_error() {
         let json = r#"{"resourceClass":"steam","caption":"Steam",
-            "output":"DP-1","x":0,"y":0,"width":10,"height":10}"#;
+            "output":"DP-1","x":0,"y":0,"width":10,"height":10,"maximized":false}"#;
         assert!(parse(json, dp1).is_err());
+    }
+
+    #[test]
+    fn a_maximized_or_full_screen_window_is_maximized() {
+        let json = r#"{"desktopFileName":"firefox","resourceClass":"firefox","caption":"",
+            "output":"DP-1","x":0,"y":0,"width":3440,"height":1400,"maximized":true}"#;
+        assert!(parse(json, dp1).unwrap().unwrap().geometry.maximized);
     }
 }

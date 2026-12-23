@@ -1,7 +1,8 @@
 // Reports the active window to Hotkey Overlay over D-Bus: once at start and
 // again on every change of the active window, its title, desktop file, output
-// or geometry. Event-driven, no polling. The program writes this file with the
-// placeholders filled in and loads it through org.kde.kwin.Scripting.loadScript.
+// or geometry (maximizing and full screen change the geometry too).
+// Event-driven, no polling. The program writes this file with the placeholders
+// filled in and loads it through org.kde.kwin.Scripting.loadScript.
 
 const SERVICE = "@SERVICE@";
 const PATH = "@PATH@";
@@ -21,6 +22,8 @@ function message(window) {
         y: geometry.y,
         width: geometry.width,
         height: geometry.height,
+        // MaximizeMode 3 is MaximizeFull.
+        maximized: window.maximizeMode === 3 || !!window.fullScreen,
     });
 }
 

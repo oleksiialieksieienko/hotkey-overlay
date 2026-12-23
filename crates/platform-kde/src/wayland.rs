@@ -223,8 +223,11 @@ impl State {
                         .find(|m| m.current)
                         .map(|m| (m.dimensions.0 / scale, m.dimensions.1 / scale))
                 })?;
+                let (x, y) = info.logical_position.unwrap_or(info.location);
                 Some(Monitor {
                     id: MonitorId(info.id),
+                    x,
+                    y,
                     width: width.max(0) as u32,
                     height: height.max(0) as u32,
                     scale: scale as u32,
