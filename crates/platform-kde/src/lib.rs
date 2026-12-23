@@ -9,6 +9,7 @@ mod config_watch;
 mod install;
 mod kwin;
 mod portal;
+mod screen_lock;
 mod wayland;
 
 use std::time::{Duration, Instant};
@@ -99,6 +100,19 @@ pub fn run(core: Core, config: ConfigFolder) -> Result<(), Error> {
         .map_err(|e| format!("Cannot listen to the portal: {}", e.error))?;
 
     let _watcher = config_watch::watch(config, &handle, &qh);
+
+    let (lock_sender, locks) = channel::channel::<()>();
+    scheduler.schedule(screen_lock::run(lock_sender))?;
+    handle
+        .insert_source(locks, {
+            let qh = qh.clone();
+            move |event, _, state: &mut State| {
+                if let channel::Event::Msg(()) = event {
+                    state.handle(Event::ScreenLocked, &qh);
+                }
+            }
+        })
+        .map_err(|e| format!("Cannot listen to the screen locker: {}", e.error))?;
 
     let (kwin_sender, kwin_events) = channel::channel::<KwinEvent>();
     scheduler.schedule(kwin::run(kwin_sender))?;

@@ -1,9 +1,10 @@
 //! Platform-independent core of Hotkey Overlay.
 //!
 //! The core is a state machine. A platform backend feeds it [`Event`]s (Peek key
-//! pressed or released, the list of monitors, the active App, the Cheat sheets
-//! and the Settings read from files) and carries out the [`Command`] it
-//! returns: show a ready RGBA buffer on monitor M in rectangle R, or hide it.
+//! pressed or released, the screen locked, the list of monitors, the active
+//! App, the Cheat sheets and the Settings read from files) and carries out the
+//! [`Command`] it returns: show a ready RGBA buffer on monitor M in rectangle
+//! R, or hide it.
 //! The core has no system dependencies, so all of its logic is tested without
 //! windows.
 
@@ -18,6 +19,7 @@ mod settings;
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub use cheat_sheet::{CheatSheet, Fit, Keys, ParseError, System, Target, parse};
 pub use config::ConfigFolder;
@@ -162,6 +164,8 @@ pub enum Event {
     CheatSheetsLoaded(Library),
     /// The Settings were read again, replacing the previous ones.
     SettingsLoaded(LoadedSettings),
+    /// The screen got locked: the Overlay hides, and the keys held or toggled on are forgotten.
+    ScreenLocked,
 }
 
 /// What the core wants on screen.
@@ -191,6 +195,19 @@ enum PeekKey {
     System,
 }
 
+/// How short a press has to be to count as a tap, which, when toggling is
+/// allowed, keeps the Overlay shown after the key goes up.
+const LONGEST_TAP: Duration = Duration::from_millis(300);
+
+/// A Peek key held down.
+#[derive(Debug, Clone, Copy)]
+struct Press {
+    key: PeekKey,
+    at: Instant,
+    /// Whether a tap toggles the Overlay on: not when this press toggles it off.
+    toggles_on: bool,
+}
+
 /// The content laid out and rendered for one monitor.
 struct Rendered {
     /// Width, height and scale of the monitor it was laid out for.
@@ -209,8 +226,10 @@ pub struct Core {
     settings: LoadedSettings,
     /// The keys held down, in the order they were pressed: the last one decides
     /// what the Overlay shows.
-    held: Vec<PeekKey>,
-    /// What the Overlay shows for the last held key, `window` and `library`;
+    held: Vec<Press>,
+    /// The key whose tap toggled the Overlay on, when toggling is allowed.
+    toggled: Option<PeekKey>,
+    /// What the Overlay shows for the last held key, else the one toggled on, `window` and `library`;
     /// with no key held, what the Peek key would show.
     content: Content,
     /// The conflicts between Cheat sheets already logged for the current
@@ -232,6 +251,7 @@ impl Core {
             library: Library::default(),
             settings: LoadedSettings::default(),
             held: Vec::new(),
+            toggled: None,
             content: Content::default(),
             logged_conflicts: HashSet::new(),
             monitors: Vec::new(),
@@ -242,13 +262,21 @@ impl Core {
         core
     }
 
-    /// Feeds one event in; returns what the platform has to do, if anything.
+    /// Feeds one event in, as it happens now; returns what the platform has to
+    /// do, if anything.
     pub fn handle(&mut self, event: Event) -> Option<Command> {
+        self.handle_at(event, Instant::now())
+    }
+
+    /// Feeds in one event that happened at `now`: the time tells a tap of a
+    /// Peek key from holding it.
+    pub fn handle_at(&mut self, event: Event, now: Instant) -> Option<Command> {
         match event {
-            Event::PeekPressed => self.press(PeekKey::App),
-            Event::PeekReleased => self.release(PeekKey::App),
-            Event::SystemPeekPressed => self.press(PeekKey::System),
-            Event::SystemPeekReleased => self.release(PeekKey::System),
+            Event::PeekPressed => self.press(PeekKey::App, now),
+            Event::PeekReleased => self.release(PeekKey::App, now),
+            Event::SystemPeekPressed => self.press(PeekKey::System, now),
+            Event::SystemPeekReleased => self.release(PeekKey::System, now),
+            Event::ScreenLocked => self.forget_keys_and_hide(),
             Event::MonitorsChanged(monitors) => {
                 log::debug!("Monitors: {monitors:?}");
                 self.monitors = monitors;
@@ -269,6 +297,13 @@ impl Core {
             Event::SettingsLoaded(settings) => {
                 let resized = settings.settings.font_size != self.settings.settings.font_size;
                 self.settings = settings;
+                if !self.settings.settings.allow_toggle && self.toggled.take().is_some() {
+                    // Without toggling only holding shows the Overlay.
+                    self.rendered = None;
+                    if self.held.is_empty() {
+                        return self.hide();
+                    }
+                }
                 let changed = self.recompute_content();
                 if !changed && !resized {
                     return None;
@@ -282,13 +317,18 @@ impl Core {
     }
 
     /// Shows what `key` shows; of two held keys, the one pressed later wins.
-    fn press(&mut self, key: PeekKey) -> Option<Command> {
-        if self.held.last() == Some(&key) {
-            // Key repeat or a lost release: already on screen.
+    fn press(&mut self, key: PeekKey, now: Instant) -> Option<Command> {
+        if self.held.iter().any(|p| p.key == key) {
+            // Key repeat or a lost release: already held.
             return None;
         }
-        self.held.retain(|k| *k != key);
-        self.held.push(key);
+        // Pressing the key toggled on again hides the Overlay when it goes up.
+        let toggles_off = self.toggled.take_if(|k| *k == key).is_some();
+        self.held.push(Press {
+            key,
+            at: now,
+            toggles_on: !toggles_off,
+        });
         let changed = self.recompute_content();
         if self.visible && !changed {
             return None;
@@ -301,23 +341,40 @@ impl Core {
         Some(Command::Show(frame))
     }
 
-    /// Hides the Overlay when no key is held any more, otherwise shows what the
-    /// key still held shows.
-    fn release(&mut self, key: PeekKey) -> Option<Command> {
-        if !self.held.contains(&key) {
-            return None;
+    /// Hides the Overlay when no key is held or toggled on any more, otherwise
+    /// shows what the key still held, or else the key toggled on, shows. With
+    /// toggling allowed, a tap of a key not toggled on before toggles it on.
+    fn release(&mut self, key: PeekKey, now: Instant) -> Option<Command> {
+        let press = self.held.iter().find(|p| p.key == key).copied()?;
+        self.held.retain(|p| p.key != key);
+        let tap = now.saturating_duration_since(press.at) < LONGEST_TAP;
+        // Only what got on screen stays: without a monitor nothing did.
+        if press.toggles_on && tap && self.visible && self.settings.settings.allow_toggle {
+            self.toggled = Some(key);
         }
-        self.held.retain(|k| *k != key);
-        if self.held.is_empty() {
-            // Prepare the content of the Peek key; it is rendered on the next press.
-            self.recompute_content();
-            if !self.visible {
-                return None;
-            }
-            self.visible = false;
-            return Some(Command::Hide);
+        if self.held.is_empty() && self.toggled.is_none() {
+            return self.hide();
         }
         self.refresh()
+    }
+
+    /// Forgets the keys held or toggled on and hides the Overlay.
+    fn forget_keys_and_hide(&mut self) -> Option<Command> {
+        self.held.clear();
+        self.toggled = None;
+        self.hide()
+    }
+
+    /// Hides the Overlay, if shown, once no key is held or toggled on, and
+    /// prepares the content of the next press.
+    fn hide(&mut self) -> Option<Command> {
+        // Prepare the content of the Peek key; it is rendered on the next press.
+        self.recompute_content();
+        if !self.visible {
+            return None;
+        }
+        self.visible = false;
+        Some(Command::Hide)
     }
 
     /// Recomputes the content; while shown, redraws it at once, otherwise on the next press.
@@ -330,9 +387,14 @@ impl Core {
         self.redraw(frame)
     }
 
-    /// Recomputes the content for the last held key; returns whether it changed.
+    /// The key whose content the Overlay shows: the last held, else the one toggled on.
+    fn shown_key(&self) -> Option<PeekKey> {
+        self.held.last().map(|p| p.key).or(self.toggled)
+    }
+
+    /// Recomputes the content for the shown key; returns whether it changed.
     fn recompute_content(&mut self) -> bool {
-        let key = self.held.last().copied().unwrap_or(PeekKey::App);
+        let key = self.shown_key().unwrap_or(PeekKey::App);
         let (content, conflicts) = self.content_for(key);
         for conflict in conflicts {
             if !self.logged_conflicts.contains(&conflict) {
@@ -400,6 +462,8 @@ impl Core {
         match frame {
             Some(frame) => Some(Command::Show(frame)),
             None => {
+                // Nowhere to show it: a later monitor must not bring it back.
+                self.toggled = None;
                 self.visible = false;
                 Some(Command::Hide)
             }
@@ -1166,6 +1230,195 @@ sections:
             "{:?} {:?}",
             small.rect,
             large.rect
+        );
+    }
+
+    /// A core with a monitor and `allow_toggle: true`, and the time of its start.
+    fn toggling_core() -> (Core, Instant) {
+        let mut core = core_with_monitor();
+        core.handle(settings("format: 1\nallow_toggle: true\n"));
+        (core, Instant::now())
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn with_toggling_a_short_tap_keeps_the_overlay_shown() {
+        let (mut core, t) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, t));
+        assert_eq!(core.handle_at(Event::PeekReleased, t + ms(100)), None);
+    }
+
+    #[test]
+    fn with_toggling_holding_longer_than_a_tap_hides_on_release() {
+        let (mut core, t) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, t));
+        assert_eq!(
+            core.handle_at(Event::PeekReleased, t + ms(400)),
+            Some(Command::Hide)
+        );
+    }
+
+    #[test]
+    fn without_toggling_a_short_tap_hides_on_release() {
+        let mut core = core_with_monitor();
+        let t = Instant::now();
+        shown(core.handle_at(Event::PeekPressed, t));
+        assert_eq!(
+            core.handle_at(Event::PeekReleased, t + ms(50)),
+            Some(Command::Hide)
+        );
+    }
+
+    #[test]
+    fn a_second_tap_of_the_same_key_hides() {
+        let (mut core, t) = toggling_core();
+        shown(core.handle_at(Event::SystemPeekPressed, t));
+        core.handle_at(Event::SystemPeekReleased, t + ms(100));
+        assert_eq!(core.handle_at(Event::SystemPeekPressed, t + ms(1000)), None);
+        assert_eq!(
+            core.handle_at(Event::SystemPeekReleased, t + ms(1100)),
+            Some(Command::Hide)
+        );
+        // Hidden for good: the next tap toggles it on again.
+        shown(core.handle_at(Event::SystemPeekPressed, t + ms(2000)));
+    }
+
+    #[test]
+    fn holding_the_key_toggled_on_hides_on_release() {
+        let (mut core, t) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, t));
+        core.handle_at(Event::PeekReleased, t + ms(100));
+        core.handle_at(Event::PeekPressed, t + ms(1000));
+        assert_eq!(
+            core.handle_at(Event::PeekReleased, t + ms(2000)),
+            Some(Command::Hide)
+        );
+    }
+
+    /// VS Code active, `allow_toggle: true`, and the time of the start.
+    fn toggling_core_with_vs_code() -> (Core, Instant) {
+        let mut core = core_with(
+            &[("code.yaml", VS_CODE), ("kde.yaml", KDE_SYSTEM)],
+            window("com.visualstudio.code", "", ""),
+        );
+        core.handle(settings("format: 1\nallow_toggle: true\n"));
+        (core, Instant::now())
+    }
+
+    #[test]
+    fn while_toggled_on_a_tap_of_the_other_key_switches_the_content() {
+        let (mut core, t) = toggling_core_with_vs_code();
+        shown(core.handle_at(Event::PeekPressed, t));
+        core.handle_at(Event::PeekReleased, t + ms(100));
+        shown(core.handle_at(Event::SystemPeekPressed, t + ms(1000)));
+        assert_eq!(summary(core.content()), KDE_SYSTEM_TEXT);
+        assert_eq!(
+            core.handle_at(Event::SystemPeekReleased, t + ms(1100)),
+            None
+        );
+        assert_eq!(summary(core.content()), KDE_SYSTEM_TEXT);
+        // And back.
+        shown(core.handle_at(Event::PeekPressed, t + ms(2000)));
+        assert_eq!(core.handle_at(Event::PeekReleased, t + ms(2100)), None);
+        assert_eq!(summary(core.content()), VS_CODE_TEXT);
+        // The Peek key is now the one toggled on: its tap hides.
+        core.handle_at(Event::PeekPressed, t + ms(3000));
+        assert_eq!(
+            core.handle_at(Event::PeekReleased, t + ms(3100)),
+            Some(Command::Hide)
+        );
+    }
+
+    #[test]
+    fn while_toggled_on_holding_the_other_key_shows_it_until_released() {
+        let (mut core, t) = toggling_core_with_vs_code();
+        shown(core.handle_at(Event::PeekPressed, t));
+        core.handle_at(Event::PeekReleased, t + ms(100));
+        shown(core.handle_at(Event::SystemPeekPressed, t + ms(1000)));
+        assert_eq!(summary(core.content()), KDE_SYSTEM_TEXT);
+        shown(core.handle_at(Event::SystemPeekReleased, t + ms(2000)));
+        assert_eq!(summary(core.content()), VS_CODE_TEXT);
+    }
+
+    #[test]
+    fn while_toggled_on_a_change_of_app_updates_the_overlay() {
+        let (mut core, t) = toggling_core_with_vs_code();
+        shown(core.handle_at(Event::PeekPressed, t));
+        core.handle_at(Event::PeekReleased, t + ms(100));
+        assert_eq!(
+            showing(&mut core, Event::AppChanged(Some(konsole("~")))),
+            format!(
+                "No cheat sheet for org.kde.konsole · org.kde.konsole · ~\n\n{KDE_SYSTEM_TEXT}"
+            )
+        );
+    }
+
+    #[test]
+    fn locking_the_screen_hides_the_overlay_toggled_on() {
+        let (mut core, t) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, t));
+        core.handle_at(Event::PeekReleased, t + ms(100));
+        assert_eq!(core.handle(Event::ScreenLocked), Some(Command::Hide));
+        // Toggled off: the next tap toggles it on again rather than hiding.
+        shown(core.handle_at(Event::PeekPressed, t + ms(5000)));
+        assert_eq!(core.handle_at(Event::PeekReleased, t + ms(5100)), None);
+    }
+
+    #[test]
+    fn locking_the_screen_hides_a_held_overlay_and_forgets_the_key() {
+        let mut core = core_with_monitor();
+        shown(core.handle(Event::PeekPressed));
+        assert_eq!(core.handle(Event::ScreenLocked), Some(Command::Hide));
+        assert_eq!(core.handle(Event::PeekReleased), None);
+    }
+
+    #[test]
+    fn locking_the_screen_while_hidden_does_nothing() {
+        let mut core = core_with_monitor();
+        assert_eq!(core.handle(Event::ScreenLocked), None);
+    }
+
+    #[test]
+    fn toggling_turned_off_while_toggled_on_hides() {
+        let (mut core, t) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, t));
+        core.handle_at(Event::PeekReleased, t + ms(100));
+        assert_eq!(
+            core.handle(settings("format: 1\nallow_toggle: false\n")),
+            Some(Command::Hide)
+        );
+    }
+
+    #[test]
+    fn the_overlay_hidden_for_lack_of_a_monitor_is_no_longer_toggled_on() {
+        let (mut core, t) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, t));
+        core.handle_at(Event::PeekReleased, t + ms(100));
+        assert_eq!(
+            core.handle(Event::MonitorsChanged(vec![])),
+            Some(Command::Hide)
+        );
+        core.handle(Event::MonitorsChanged(vec![monitor(7, 1920, 1080, 1)]));
+        // The next tap toggles it on, rather than flashing it off.
+        shown(core.handle_at(Event::PeekPressed, t + ms(5000)));
+        assert_eq!(core.handle_at(Event::PeekReleased, t + ms(5100)), None);
+    }
+
+    #[test]
+    fn a_repeated_press_of_the_earlier_of_two_held_keys_changes_nothing() {
+        let (mut core, t) = toggling_core_with_vs_code();
+        shown(core.handle_at(Event::PeekPressed, t));
+        shown(core.handle_at(Event::SystemPeekPressed, t + ms(100)));
+        assert_eq!(core.handle_at(Event::PeekPressed, t + ms(900)), None);
+        assert_eq!(summary(core.content()), KDE_SYSTEM_TEXT);
+        // Held for a second: not a tap.
+        core.handle_at(Event::SystemPeekReleased, t + ms(950));
+        assert_eq!(
+            core.handle_at(Event::PeekReleased, t + ms(1000)),
+            Some(Command::Hide)
         );
     }
 }
