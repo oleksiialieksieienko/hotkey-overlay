@@ -208,7 +208,8 @@ impl fmt::Display for System {
     }
 }
 
-/// Colours that replace the ones from Settings while this App is active.
+/// Colours of the Overlay, each optional: a colour left out keeps the one from
+/// before (the default, or the one from Settings for a Cheat sheet).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -391,6 +392,11 @@ pub struct ParseError {
 
 /// Reads one Cheat sheet file. The whole file is checked: any problem makes it invalid.
 pub fn parse(yaml: &str) -> Result<CheatSheet, ParseError> {
+    parse_yaml(yaml)
+}
+
+/// Reads a YAML file into `T`, keeping where the first problem is.
+pub(crate) fn parse_yaml<T: de::DeserializeOwned>(yaml: &str) -> Result<T, ParseError> {
     serde_saphyr::from_str(yaml).map_err(|error| ParseError {
         location: error
             .location()
@@ -673,44 +679,23 @@ sections:
         assert!(e.message.contains("expected #rrggbb"), "{}", e.message);
     }
 
-    /// `schema/` at the root of the repository; `install` copies it to the configuration folder.
-    fn schema_dir() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema")
-    }
-
-    /// Regenerate with `UPDATE_SCHEMA=1 cargo test -p hotkey-overlay-core`.
     #[test]
     fn the_committed_schema_is_up_to_date() {
-        let mut schema = schemars::generate::SchemaSettings::draft2020_12()
-            .into_generator()
-            .into_root_schema_for::<CheatSheet>();
-        schema.insert("title".into(), "Hotkey Overlay cheat sheet".into());
-        let generated = serde_json::to_string_pretty(&schema).unwrap() + "\n";
-        let path = schema_dir().join("cheat-sheet.schema.json");
-        if std::env::var_os("UPDATE_SCHEMA").is_some() {
-            std::fs::write(&path, &generated).unwrap();
-        }
-        let committed = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            committed == generated,
-            "{} is out of date: run UPDATE_SCHEMA=1 cargo test -p hotkey-overlay-core",
-            path.display()
+        crate::schema_files::assert_up_to_date::<CheatSheet>(
+            "cheat-sheet.schema.json",
+            "Hotkey Overlay cheat sheet",
         );
     }
 
     #[test]
     fn every_example_in_the_format_document_parses() {
-        let path = schema_dir().join("cheat-sheet-format.md");
-        let document = std::fs::read_to_string(&path).expect("cheat-sheet-format.md");
-        let examples: Vec<&str> = document
-            .split("```yaml\n")
-            .skip(1)
-            .map(|rest| rest.split("```").next().unwrap())
-            .collect();
-        assert!(!examples.is_empty());
-        for example in examples {
-            if let Err(e) = parse(example) {
-                panic!("{}\n{example}", e.detail);
+        for example in crate::schema_files::yaml_examples("cheat-sheet-format.md") {
+            if let Err(e) = parse(&example) {
+                panic!(
+                    "{}
+{example}",
+                    e.detail
+                );
             }
         }
     }

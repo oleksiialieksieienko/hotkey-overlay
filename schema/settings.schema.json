@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hotkey Overlay settings",
+  "description": "Settings of Hotkey Overlay, shared by Windows and KDE Plasma. Every field\nexcept `format` is optional: a field left out keeps its default.",
+  "type": "object",
+  "properties": {
+    "allow_toggle": {
+      "description": "`true` lets a short tap of the Peek key or the System peek key keep the\nOverlay shown until the next tap. Default `false`.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "colors": {
+      "description": "Colours of the Overlay, each optional. `colors` in a Cheat sheet\nreplaces them while its App is active.",
+      "$ref": "#/$defs/Colors"
+    },
+    "font_size": {
+      "description": "The base font size in logical pixels, from 10 to 48; the other sizes\nfollow from it. Default `17`.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "maximum": 48,
+      "minimum": 10
+    },
+    "format": {
+      "description": "Version of this file format. Always 1.",
+      "$ref": "#/$defs/Format"
+    },
+    "min_side_percent": {
+      "description": "The narrowest free strip beside the active window, in percent of the\nscreen width, that the Overlay goes into on a single monitor; with a\nnarrower strip it covers the whole screen. `0` puts it beside the window\nwhenever there is any room, `100` always covers the screen. Default `33`.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "maximum": 100,
+      "minimum": 0
+    },
+    "windows": {
+      "description": "The Peek key and the System peek key on Windows. On KDE Plasma the keys\nare set in System Settings → Shortcuts instead.",
+      "$ref": "#/$defs/WindowsKeysFile"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format"
+  ],
+  "$defs": {
+    "Color": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "Colors": {
+      "description": "Colours of the Overlay, each optional: a colour left out keeps the one from\nbefore (the default, or the one from Settings for a Cheat sheet).",
+      "type": "object",
+      "properties": {
+        "highlight": {
+          "description": "Colour of Highlights and of error lines.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "normal": {
+          "description": "Colour of ordinary Shortcuts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outline": {
+          "description": "Colour of the outline and the shadow around the text.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Format": {
+      "const": 1
+    },
+    "KeyCombination": {
+      "type": "string",
+      "pattern": "^(Ctrl\\+)?(Alt\\+)?(Shift\\+)?(Win\\+)?(A|B|C|D|E|F|G|H|I|J|K|L|M|N|O|P|Q|R|S|T|U|V|W|X|Y|Z|0|1|2|3|4|5|6|7|8|9|F1|F2|F3|F4|F5|F6|F7|F8|F9|F10|F11|F12|F13|F14|F15|F16|F17|F18|F19|F20|F21|F22|F23|F24|Esc|Tab|Space|Enter|Backspace|Insert|Delete|Home|End|PgUp|PgDn|Up|Down|Left|Right|PrintScreen|ScrollLock|Pause|CapsLock|NumLock)$"
+    },
+    "WindowsKeysFile": {
+      "description": "The keys that show the Overlay on Windows, written as `Ctrl+Shift+F12`:\nzero or more modifiers from `Ctrl`, `Alt`, `Shift` and `Win`, in that\norder, then exactly one key, joined by `+`. The two keys must differ.",
+      "type": "object",
+      "properties": {
+        "peek_key": {
+          "description": "Shows the Cheat sheet of the active App. Default `ScrollLock`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyCombination"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "system_peek_key": {
+          "description": "Shows the System cheat sheet. Default `Shift+ScrollLock`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyCombination"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

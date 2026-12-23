@@ -2,7 +2,7 @@
 //!
 //! The core is a state machine. A platform backend feeds it [`Event`]s (Peek key
 //! pressed or released, the list of monitors, the active App, the Cheat sheets
-//! read from files) and carries out the [`Command`] it
+//! and the Settings read from files) and carries out the [`Command`] it
 //! returns: show a ready RGBA buffer on monitor M in rectangle R, or hide it.
 //! The core has no system dependencies, so all of its logic is tested without
 //! windows.
@@ -11,6 +11,9 @@ mod cheat_sheet;
 mod layout;
 mod library;
 mod render;
+#[cfg(test)]
+mod schema_files;
+mod settings;
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -19,6 +22,10 @@ pub use cheat_sheet::{CheatSheet, Fit, Keys, ParseError, System, Target, parse};
 pub use layout::{Content, Palette, Rgb, SectionView, ShortcutView};
 pub use library::{Found, Library, LoadError, error_line};
 pub use render::{Image, Renderer};
+pub use settings::{
+    Key, KeyCombination, LoadedSettings, Modifiers, Settings, WindowsKeys, load_settings,
+    parse_settings,
+};
 
 /// The System cheat sheets that come with the program, by file name, embedded
 /// so that `install` can copy them into a new configuration folder (not yet done).
@@ -32,9 +39,6 @@ pub const SYSTEM_CHEAT_SHEETS: [(&str, &str); 2] = [
         include_str!("../../../cheat-sheets/system-windows.yaml"),
     ),
 ];
-
-/// The base font size in logical pixels; the other sizes follow from it.
-const BASE_SIZE: f32 = 17.0;
 
 /// Stands for an empty field in the App id.
 const EMPTY_FIELD: &str = "—";
@@ -154,6 +158,8 @@ pub enum Event {
     AppChanged(Option<ActiveWindow>),
     /// The Cheat sheets were read again, replacing the previous ones.
     CheatSheetsLoaded(Library),
+    /// The Settings were read again, replacing the previous ones.
+    SettingsLoaded(LoadedSettings),
 }
 
 /// What the core wants on screen.
@@ -198,6 +204,7 @@ pub struct Core {
     system: System,
     window: Option<ActiveWindow>,
     library: Library,
+    settings: LoadedSettings,
     /// The keys held down, in the order they were pressed: the last one decides
     /// what the Overlay shows.
     held: Vec<PeekKey>,
@@ -221,6 +228,7 @@ impl Core {
             system,
             window: None,
             library: Library::default(),
+            settings: LoadedSettings::default(),
             held: Vec::new(),
             content: Content::default(),
             logged_conflicts: HashSet::new(),
@@ -255,6 +263,18 @@ impl Core {
                 self.library = library;
                 self.logged_conflicts.clear();
                 self.refresh()
+            }
+            Event::SettingsLoaded(settings) => {
+                let resized = settings.settings.font_size != self.settings.settings.font_size;
+                self.settings = settings;
+                let changed = self.recompute_content();
+                if !changed && !resized {
+                    return None;
+                }
+                // The font size is not part of the content: lay it out again.
+                self.rendered = None;
+                let frame = if self.visible { self.frame() } else { None };
+                self.redraw(frame)
             }
         }
     }
@@ -334,10 +354,14 @@ impl Core {
             .library
             .errors()
             .iter()
+            .chain(&self.settings.error)
             .map(|e| e.to_string())
             .collect();
         let mut conflicts = Vec::new();
-        let mut content = Content::default();
+        let mut content = Content {
+            palette: with_colors(Palette::default(), &self.settings.settings.colors),
+            ..Content::default()
+        };
         let mut sheet = None;
         let app = match (key, &self.window) {
             (PeekKey::App, Some(window)) if !window.is_shell() => Some(window),
@@ -394,7 +418,7 @@ impl Core {
                     &self.content,
                     monitor.width,
                     monitor.height,
-                    BASE_SIZE,
+                    self.settings.settings.font_size as f32,
                     &mut self.renderer,
                 );
                 let image = Rc::new(self.renderer.render(&layout, self.content.palette, scale));
@@ -421,18 +445,21 @@ impl Core {
     }
 }
 
+/// `palette` with each colour given in `colors` replaced.
+fn with_colors(palette: Palette, colors: &cheat_sheet::Colors) -> Palette {
+    let rgb = |c: Option<cheat_sheet::Color>, d: Rgb| c.map_or(d, |c| Rgb(c.0));
+    Palette {
+        normal: rgb(colors.normal, palette.normal),
+        highlight: rgb(colors.highlight, palette.highlight),
+        outline: rgb(colors.outline, palette.outline),
+    }
+}
+
 /// Puts the name, the colours and the Sections of `sheet` into `content`.
 /// Shortcuts without keys for `system` are left out, and so are Sections left empty.
 fn fill_from_sheet(content: &mut Content, sheet: &CheatSheet, system: System) {
     content.title = Some(sheet.name.0.clone());
-    let colors = &sheet.colors;
-    let default = Palette::default();
-    let rgb = |c: Option<cheat_sheet::Color>, d: Rgb| c.map_or(d, |c| Rgb(c.0));
-    content.palette = Palette {
-        normal: rgb(colors.normal, default.normal),
-        highlight: rgb(colors.highlight, default.highlight),
-        outline: rgb(colors.outline, default.outline),
-    };
+    content.palette = with_colors(content.palette, &sheet.colors);
     content.sections = sheet
         .sections
         .iter()
@@ -1018,6 +1045,100 @@ sections:
                 highlight: Rgb([0, 0xff, 0]),
                 ..Palette::default()
             }
+        );
+    }
+
+    fn settings(yaml: &str) -> Event {
+        Event::SettingsLoaded(LoadedSettings {
+            settings: parse_settings(yaml).expect("valid settings"),
+            error: None,
+        })
+    }
+
+    #[test]
+    fn colours_come_from_the_code_then_settings_then_the_cheat_sheet() {
+        let coloured = VS_CODE.replace("sections:", "colors: {highlight: \"#00ff00\"}\nsections:");
+        let mut core = core_with(
+            &[("code.yaml", &coloured), ("kde.yaml", KDE_SYSTEM)],
+            window("com.visualstudio.code", "", ""),
+        );
+        core.handle(settings(
+            "format: 1\ncolors: {normal: \"#111111\", highlight: \"#222222\"}\n",
+        ));
+        shown(core.handle(Event::PeekPressed));
+        assert_eq!(
+            core.content().palette,
+            Palette {
+                normal: Rgb([0x11, 0x11, 0x11]),
+                highlight: Rgb([0, 0xff, 0]),
+                outline: Rgb([0, 0, 0]),
+            }
+        );
+        // The System cheat sheet has no colours of its own.
+        shown(core.handle(Event::SystemPeekPressed));
+        assert_eq!(
+            core.content().palette,
+            Palette {
+                normal: Rgb([0x11, 0x11, 0x11]),
+                highlight: Rgb([0x22, 0x22, 0x22]),
+                outline: Rgb([0, 0, 0]),
+            }
+        );
+    }
+
+    #[test]
+    fn settings_colours_apply_without_any_cheat_sheet() {
+        let mut core = core_with_monitor();
+        core.handle(settings("format: 1\ncolors: {highlight: \"#222222\"}\n"));
+        shown(core.handle(Event::PeekPressed));
+        assert_eq!(core.content().palette.highlight, Rgb([0x22, 0x22, 0x22]));
+    }
+
+    #[test]
+    fn settings_loaded_while_shown_lay_the_overlay_out_at_the_new_font_size() {
+        let mut core = core_with(&[("kde.yaml", KDE_SYSTEM)], konsole(""));
+        core.handle(Event::AppChanged(None));
+        let small = shown(core.handle(Event::PeekPressed));
+        let large = shown(core.handle(settings("format: 1\nfont_size: 34\n")));
+        assert!(
+            large.rect.height > small.rect.height * 3 / 2,
+            "{:?} {:?}",
+            small.rect,
+            large.rect
+        );
+        core.handle(Event::PeekReleased);
+        let again = shown(core.handle(Event::PeekPressed));
+        assert_eq!(again.rect, large.rect);
+    }
+
+    #[test]
+    fn an_invalid_settings_file_is_an_error_line_counted_with_the_others() {
+        let mut core = core_with(
+            &[("bad.yaml", "format: 1\n"), ("kde.yaml", KDE_SYSTEM)],
+            konsole(""),
+        );
+        core.handle(Event::AppChanged(None));
+        core.handle(Event::SettingsLoaded(LoadedSettings {
+            settings: Settings::default(),
+            error: Some(LoadError {
+                path: "settings.yaml".into(),
+                location: Some((2, 1)),
+                message: "unknown field `colour`".into(),
+            }),
+        }));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            format!(
+                "cheat-sheets/bad.yaml:1:1 — missing field `name` (+1 more error)\n\n{KDE_SYSTEM_TEXT}"
+            )
+        );
+        core.handle(Event::PeekReleased);
+        core.handle(Event::CheatSheetsLoaded(library(&[(
+            "kde.yaml", KDE_SYSTEM,
+        )])));
+        assert_eq!(
+            showing(&mut core, Event::PeekPressed),
+            format!("settings.yaml:2:1 — unknown field `colour`\n\n{KDE_SYSTEM_TEXT}")
         );
     }
 

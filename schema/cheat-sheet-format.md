@@ -132,7 +132,7 @@ sections:
 
 ### `colors`
 
-Each of `normal` (ordinary Shortcuts, default white `"#ffffff"`), `highlight` (Highlights and error lines, default `"#ffd23f"`) and `outline` (the outline and the shadow around the text, default black `"#000000"`) is optional and written as `"#rrggbb"`; a colour left out keeps its default. Quote the value: in YAML an unquoted `#` starts a comment.
+Each of `normal` (ordinary Shortcuts, default white `"#ffffff"`), `highlight` (Highlights and error lines, default `"#ffd23f"`) and `outline` (the outline and the shadow around the text, default black `"#000000"`) is optional and written as `"#rrggbb"`; a colour left out keeps the one from `colors` in Settings, or the default (see [`settings-format.md`](settings-format.md)). Quote the value: in YAML an unquoted `#` starts a comment.
 
 ### Sections
 

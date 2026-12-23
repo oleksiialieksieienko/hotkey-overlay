@@ -94,7 +94,7 @@
       "pattern": "^#[0-9A-Fa-f]{6}$"
     },
     "Colors": {
-      "description": "Colours that replace the ones from Settings while this App is active.",
+      "description": "Colours of the Overlay, each optional: a colour left out keeps the one from\nbefore (the default, or the one from Settings for a Cheat sheet).",
       "type": "object",
       "properties": {
         "highlight": {

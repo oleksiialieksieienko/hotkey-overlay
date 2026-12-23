@@ -83,14 +83,10 @@ impl Library {
 
         let mut texts = Vec::new();
         for (path, file) in files {
-            match fs::read(&file).map(String::from_utf8) {
-                Ok(Ok(text)) => texts.push((path, text)),
-                Ok(Err(_)) => errors.push(LoadError {
-                    path,
-                    location: None,
-                    message: "not UTF-8 text".to_owned(),
-                }),
-                Err(e) => errors.push(io_error(path, e)),
+            match read_text(&file, &path) {
+                Ok(Some(text)) => texts.push((path, text)),
+                Ok(None) => {}
+                Err(e) => errors.push(e),
             }
         }
         for error in &errors {
@@ -253,6 +249,21 @@ fn find_yaml(
         {
             files.push((child, path));
         }
+    }
+}
+
+/// Reads the text of `file`, whose path relative to the configuration folder
+/// is `path`; `None` when there is no such file.
+pub(crate) fn read_text(file: &Path, path: &str) -> Result<Option<String>, LoadError> {
+    match fs::read(file).map(String::from_utf8) {
+        Ok(Ok(text)) => Ok(Some(text)),
+        Ok(Err(_)) => Err(LoadError {
+            path: path.to_owned(),
+            location: None,
+            message: "not UTF-8 text".to_owned(),
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_error(path.to_owned(), e)),
     }
 }
 
