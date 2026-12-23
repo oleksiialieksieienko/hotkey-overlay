@@ -1,22 +1,128 @@
 # yaml-language-server: $schema=../schema/cheat-sheet.schema.json
 # System cheat sheet of KDE Plasma: shown by the System peek key, on the desktop
 # and the panel, and under the App id when an App has no Cheat sheet.
-# A skeleton for now; the real content comes later.
+# The keys are the defaults of Plasma 6.8. If you changed some in System
+# Settings → Shortcuts, change them here too; move `highlight: true` to the
+# Shortcuts you want to learn now.
 format: 1
 name: KDE Plasma
 system: kde
 sections:
   - name: Windows
     shortcuts:
+      - keys: Meta+Left
+        title: Tile to the left half
+        description: Press Meta+Up or Meta+Down right after it for a quarter of the screen.
+        highlight: true
+      - keys: Meta+Right
+        title: Tile to the right half
+      - keys: Meta+Up
+        title: Tile to the top half
+      - keys: Meta+Down
+        title: Tile to the bottom half
       - keys: Meta+PgUp
         title: Maximize
+      - keys: Meta+PgDn
+        title: Minimize
       - keys: Alt+F4
         title: Close window
+      - keys: Meta+LeftDrag
+        title: Move window
+      - keys: Meta+RightDrag
+        title: Resize window
+      - keys: Shift+LeftDrag
+        title: Drop window into a tile
+      - keys: Meta+T
+        title: Edit tiles
+      - keys: Shift+Meta+Right
+        title: Move to next screen
+      - keys: Alt+F3
+        title: Window menu
+      - keys: Ctrl+Meta+Esc
+        title: Kill a frozen window
+  - name: Switching
+    shortcuts:
       - keys: Meta+W
         title: Overview
-  - name: Desktop
+        description: All windows and virtual desktops at a glance. Start typing to search.
+        highlight: true
+      - keys: Alt+Tab
+        title: Next window
+      - keys: Alt+`
+        title: Next window of this app
+      - keys: Meta+1
+        title: First app on the panel
+      - keys: Meta+D
+        title: Peek at the desktop
+  - name: Virtual desktops
+    shortcuts:
+      - keys: Meta+G
+        title: Grid of desktops
+      - keys: Ctrl+Meta+Right
+        title: Desktop to the right
+      - keys: Ctrl+Meta+Left
+        title: Desktop to the left
+      - keys: Ctrl+Shift+Meta+Right
+        title: Take window to the right
+      - keys: Ctrl+Shift+Meta+Left
+        title: Take window to the left
+      - keys: Meta+Q
+        title: Activities
+  - name: Launch
     shortcuts:
       - keys: Alt+Space
         title: KRunner
+        description: Opens apps, files and settings by name. Also calculates and converts units.
+        highlight: true
+      - keys: Meta
+        title: Application launcher
+      - keys: Meta+E
+        title: Files (Dolphin)
+      - keys: Ctrl+Alt+T
+        title: Terminal (Konsole)
+      - keys: Meta+I
+        title: System Settings
+      - keys: Meta+Esc
+        title: System Monitor
+  - name: Screenshots
+    shortcuts:
+      - keys: Shift+Meta+S
+        title: Take a screenshot
+        description: Opens Spectacle, the same as PrintScreen.
+        highlight: true
+      - keys: Shift+PrintScreen
+        title: Entire desktop
+      - keys: Meta+PrintScreen
+        title: Active window
+      - keys: Meta+R
+        title: Record a region
+      - keys: Alt+Meta+R
+        title: Record the screen
+      - keys: Ctrl+Meta+R
+        title: Record a window
+  - name: Tools
+    shortcuts:
+      - keys: Meta+V
+        title: Clipboard history
+        description: Pick something you copied earlier, then paste it.
+        highlight: true
+      - keys: Meta+.
+        title: Emoji
+      - keys: Alt+Meta+K
+        title: Next keyboard layout
+      - keys: Meta+=
+        title: Zoom in
+      - keys: Meta+-
+        title: Zoom out
+      - keys: Meta+0
+        title: Zoom off
+  - name: Session
+    shortcuts:
       - keys: Meta+L
         title: Lock screen
+      - keys: Ctrl+Alt+Delete
+        title: Log out, restart, shut down
+      - keys: Meta+P
+        title: Screen layout
+      - keys: Meta+B
+        title: Power profile

@@ -1402,6 +1402,33 @@ sections:
     }
 
     #[test]
+    fn the_kde_system_cheat_sheet_has_highlights_and_fits_a_full_hd_screen() {
+        let base = Settings::default().font_size as f32;
+        let mut core = Core::new(System::Kde);
+        core.handle(Event::CheatSheetsLoaded(library(&SYSTEM_CHEAT_SHEETS)));
+        core.handle(Event::SystemPeekPressed);
+        let content = core.content().clone();
+        assert_eq!(content.error, None);
+
+        let layout = layout::layout(&content, 1920, 1080, base, &mut Renderer::new());
+
+        let shortcuts: Vec<_> = content.sections.iter().flat_map(|s| &s.shortcuts).collect();
+        let highlights: Vec<_> = shortcuts.iter().filter(|s| s.highlight).collect();
+        assert!(highlights.len() > 1, "{highlights:?}");
+        for shortcut in &highlights {
+            assert!(shortcut.description.is_some(), "{shortcut:?}");
+            let title = layout.runs.iter().find(|r| r.text == shortcut.title);
+            assert_eq!(title.map(|r| r.size), Some(2.0 * base), "{shortcut:?}");
+        }
+        for shortcut in shortcuts {
+            assert!(
+                layout.runs.iter().any(|r| r.text == shortcut.title),
+                "left out: {shortcut:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_overlay_takes_the_colours_of_the_cheat_sheet_one_by_one() {
         let mut core = core_with(
             &[("code.yaml", VS_CODE)],
