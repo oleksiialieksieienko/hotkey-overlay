@@ -6,8 +6,8 @@ Settings hold one person's own preferences: the look of the Overlay, whether a t
 
 - One optional YAML file, `settings.yaml`, in the configuration folder: `~/.config/hotkey-overlay/settings.yaml` on KDE Plasma, `%APPDATA%\HotkeyOverlay\settings.yaml` on Windows. The same file works on both.
 - Without the file, or with an empty one, the program uses the defaults below. Write only the fields you want to change.
-- The program reads the file when it starts: restart it after a change.
-- A file is checked as a whole. If anything in it is wrong, the program uses the defaults for every field, and the Overlay shows the first problem at the top as `settings.yaml:line:column — message`. The log has the problem with an excerpt of the file around it.
+- The program picks up a change as soon as the file is saved, without a restart.
+- A file is checked as a whole. If anything in it is wrong, the program keeps using the last valid version it has read since it started, or the defaults for every field if there was none, and the Overlay shows the first problem at the top as `settings.yaml:line:column — message`. The log has the problem with an excerpt of the file around it.
 - Unknown fields are errors, so a typo such as `colour` is reported instead of ignored.
 
 To get completion and checking in an editor with the YAML language server, start the file with:

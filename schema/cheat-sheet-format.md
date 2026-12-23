@@ -7,7 +7,7 @@ A Cheat sheet lists the Shortcuts of one App. Hotkey Overlay shows it while the 
 - One Cheat sheet per file, YAML, extension `.yaml`.
 - Files live in `cheat-sheets/` in the configuration folder: `~/.config/hotkey-overlay/cheat-sheets/` on KDE Plasma, `%APPDATA%\HotkeyOverlay\cheat-sheets\` on Windows. Subfolders are read too, except folders whose name starts with a dot (such as `.git`).
 - The file name is free and does not affect matching.
-- A file is checked as a whole. If anything in it is wrong, the whole file is skipped. Checking stops at the first problem in a file. While files have problems, the Overlay shows the first of them at the top as `path:line:column — message (+N more errors)`, where N counts the problems in the other files. The log has each problem with an excerpt of the file around it.
+- A file is checked as a whole. If anything in it is wrong, the program keeps using the last valid version of the file it has read since it started, or skips the file if there was none. Checking stops at the first problem in a file. While files have problems, the Overlay shows the first of them at the top as `path:line:column — message (+N more errors)`, where N counts the problems in the other files. The log has each problem with an excerpt of the file around it.
 - Unknown fields are errors, so a typo such as `colour` is reported instead of ignored.
 
 To get completion and checking in an editor with the YAML language server, start the file with:
