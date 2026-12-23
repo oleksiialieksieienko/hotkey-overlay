@@ -59,6 +59,7 @@ If `~/.local/bin` is not in your `PATH`, write `~/.local/bin/hotkey-overlay` ins
 - `hotkey-overlay quit` stops the program until the next session. To start it again sooner, open Hotkey Overlay from the application menu.
 - `hotkey-overlay uninstall` stops the program and removes it, its menu entry and its autostart entry. Your keys and the configuration folder stay; delete `~/.config/hotkey-overlay` yourself if you do not need it.
 - `hotkey-overlay check` checks Settings and all Cheat sheets, prints a line for each file with a problem and exits with 1 if there are any. The program does not have to be running.
+- `hotkey-overlay apps` prints the App ids of the open Apps, ready for `match` in a Cheat sheet. With `--titles` it also prints the window titles; they can hold private text, such as mail subjects.
 - `hotkey-overlay --version` shows the version and the git commit.
 
 ## Keys

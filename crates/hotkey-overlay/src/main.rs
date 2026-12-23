@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: hotkey-overlay [--verbose] [install | uninstall | quit | check]
+Usage: hotkey-overlay [--verbose] [COMMAND]
 
 Shows the cheat sheet of the current app while the Peek key is held, and
 the system cheat sheet while the System peek key is held.
@@ -18,8 +18,11 @@ Commands:
   quit           Stop the running copy
   check          Check settings and cheat sheets without starting anything:
                  print each problem and exit with 1 if there are any
+  apps           Print the App ids of the open apps, for `match` in a cheat
+                 sheet
 
 Options:
+      --titles   With apps: also print the window titles, which may be private
   -v, --verbose  Log details, not only warnings and errors;
                  `check` keeps no log
   -V, --version  Show the version and the git commit
@@ -40,6 +43,7 @@ enum Command {
     Uninstall,
     Quit,
     Check,
+    Apps { titles: bool },
 }
 
 impl Command {
@@ -50,6 +54,7 @@ impl Command {
             Self::Uninstall => "Uninstall",
             Self::Quit => "Quit",
             Self::Check => "Check",
+            Self::Apps { .. } => "Apps",
         }
     }
 }
@@ -57,6 +62,7 @@ impl Command {
 fn main() -> ExitCode {
     let mut verbose = false;
     let mut command = None;
+    let mut titles = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "-v" | "--verbose" => verbose = true,
@@ -64,6 +70,8 @@ fn main() -> ExitCode {
             "uninstall" if command.is_none() => command = Some(Command::Uninstall),
             "quit" if command.is_none() => command = Some(Command::Quit),
             "check" if command.is_none() => command = Some(Command::Check),
+            "apps" if command.is_none() => command = Some(Command::Apps { titles: false }),
+            "--titles" => titles = true,
             "-V" | "--version" => {
                 println!("{VERSION}");
                 return ExitCode::SUCCESS;
@@ -77,6 +85,13 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    if titles {
+        let Some(Command::Apps { titles }) = &mut command else {
+            eprintln!("--titles works only with apps\n\n{USAGE}");
+            return ExitCode::from(2);
+        };
+        *titles = true;
     }
     // `check` prints the problems itself; the log would repeat them.
     if !matches!(command, Some(Command::Check)) {
@@ -179,6 +194,7 @@ fn command(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Uninstall => kde::uninstall()?,
         Command::Quit => kde::quit()?,
         Command::Check => return check(),
+        Command::Apps { titles } => print!("{}", kde::apps(titles)?),
     }
     Ok(ExitCode::SUCCESS)
 }

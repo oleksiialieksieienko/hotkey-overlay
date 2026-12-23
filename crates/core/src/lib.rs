@@ -119,14 +119,11 @@ impl AppKeys {
             AppKeys::Kde { .. } => System::Kde,
         }
     }
-}
 
-impl ActiveWindow {
-    /// Whether the window belongs to the shell of the operating system: the
-    /// state "no App", in which the Overlay shows the System cheat sheet.
-    /// On KDE this is `plasmashell`, the desktop and the panels.
+    /// Whether these are the keys of the shell of the operating system, which is
+    /// not an App. On KDE this is `plasmashell`, the desktop and the panels.
     pub fn is_shell(&self) -> bool {
-        match &self.keys {
+        match self {
             AppKeys::Kde {
                 desktop_file,
                 resource_class,
@@ -135,6 +132,14 @@ impl ActiveWindow {
                     || resource_class.eq_ignore_ascii_case("plasmashell")
             }
         }
+    }
+}
+
+impl ActiveWindow {
+    /// Whether the window belongs to the shell of the operating system: the
+    /// state "no App", in which the Overlay shows the System cheat sheet.
+    pub fn is_shell(&self) -> bool {
+        self.keys.is_shell()
     }
 
     /// The App id as the Overlay shows it: `desktop_file · resource_class · title` on KDE.

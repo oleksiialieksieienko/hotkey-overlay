@@ -5,6 +5,7 @@
 //! Everything runs on one thread in a `calloop` event loop, without polling:
 //! the Wayland socket, the D-Bus futures and signals wake the loop only when needed.
 
+mod apps;
 mod config_watch;
 mod install;
 mod instance;
@@ -24,6 +25,7 @@ use calloop_wayland_source::WaylandSource;
 use hotkey_overlay_core::{ConfigFolder, Core, Event};
 use smithay_client_toolkit::reexports::client::{Connection, globals::registry_queue_init};
 
+pub use apps::apps;
 pub use install::{install, quit, uninstall};
 use kwin::{KwinEvent, KwinScript};
 use portal::PortalEvent;

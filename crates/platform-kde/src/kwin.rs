@@ -6,8 +6,15 @@
 //! `org.kde.kwin.Scripting.loadScript`; the script then calls
 //! `ActiveWindowChanged` on this program's D-Bus connection whenever the active
 //! window changes. Nothing gets installed; on exit the script is unloaded.
+//!
+//! The functions that write, load, run and unload a script serve
+//! [`crate::apps`] as well.
 
-use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+};
 
 use calloop::channel::Sender;
 use hotkey_overlay_core::{ActiveWindow, AppKeys, MonitorId, WindowGeometry};
@@ -22,7 +29,8 @@ const PLUGIN_NAME: &str = PORTAL_APP_ID;
 /// Must match the `#[zbus::interface]` name below.
 const INTERFACE: &str = "io.github.oleksiialieksieienko.HotkeyOverlay.ActiveWindow";
 
-const KWIN: &str = "org.kde.KWin";
+/// The name of KWin on the session bus.
+pub const KWIN: &str = "org.kde.KWin";
 const SCRIPTING_PATH: &str = "/Scripting";
 const SCRIPTING_INTERFACE: &str = "org.kde.kwin.Scripting";
 
@@ -59,7 +67,7 @@ impl Script {
     /// Unloads the script from KWin and removes its file. Blocks; call it only
     /// from outside an async task.
     pub fn unload(self) {
-        if let Err(e) = zbus::block_on(unload(&self.connection)) {
+        if let Err(e) = zbus::block_on(unload(&self.connection, PLUGIN_NAME)) {
             log::warn!("Cannot unload the KWin script: {e}");
         }
         let _ = fs::remove_file(&self.path);
@@ -118,19 +126,37 @@ async fn load_into(
         .unique_name()
         .ok_or("the D-Bus connection has no name")?
         .to_string();
-    let path = write_script(&service)?;
+    let path = write_script(SCRIPT_FILE, SCRIPT, &service, INTERFACE)?;
     *written = Some(path.clone());
-    let path_text = path.to_str().ok_or("the runtime directory is not UTF-8")?;
 
     // A previous run that crashed leaves its script loaded, and KWin refuses a
     // second script with the same name.
-    if unload(&connection).await? {
+    if unload(&connection, PLUGIN_NAME).await? {
         log::debug!("Unloaded a KWin script left by a previous run");
     }
-    let id: i32 = call_scripting(&connection, "loadScript", &(path_text, PLUGIN_NAME)).await?;
+    let id = load_script(&connection, &path, PLUGIN_NAME).await?;
+    run_script(&connection, id).await?;
+    Ok(Script { connection, path })
+}
+
+/// Loads the script in the file `path` into KWin under the name `plugin`, not
+/// running yet, and returns the number KWin gives it.
+pub async fn load_script(
+    connection: &zbus::Connection,
+    path: &Path,
+    plugin: &str,
+) -> Result<i32, Error> {
+    let path_text = path.to_str().ok_or("the runtime directory is not UTF-8")?;
+    let id: i32 = call_scripting(connection, "loadScript", &(path_text, plugin)).await?;
     if id < 0 {
         return Err("KWin refused to load the script".into());
     }
+    log::debug!("KWin script {} loaded as Script{id}", path.display());
+    Ok(id)
+}
+
+/// Runs the loaded script that has the number `id`.
+pub async fn run_script(connection: &zbus::Connection, id: i32) -> Result<(), Error> {
     connection
         .call_method(
             Some(KWIN),
@@ -140,13 +166,28 @@ async fn load_into(
             &(),
         )
         .await?;
-    log::debug!("KWin script {} loaded as Script{id}", path.display());
-    Ok(Script { connection, path })
+    Ok(())
 }
 
-/// Unloads the script by name; tells whether one was loaded.
-async fn unload(connection: &zbus::Connection) -> Result<bool, Error> {
-    call_scripting(connection, "unloadScript", &PLUGIN_NAME).await
+/// KWin's description of the loaded scripts: D-Bus introspection XML with a
+/// `<node name="ScriptN"/>` for each.
+pub async fn introspect_scripts(connection: &zbus::Connection) -> Result<String, Error> {
+    Ok(connection
+        .call_method(
+            Some(KWIN),
+            SCRIPTING_PATH,
+            Some("org.freedesktop.DBus.Introspectable"),
+            "Introspect",
+            &(),
+        )
+        .await?
+        .body()
+        .deserialize()?)
+}
+
+/// Unloads the script named `plugin`; tells whether one was loaded.
+pub async fn unload(connection: &zbus::Connection, plugin: &str) -> Result<bool, Error> {
+    call_scripting(connection, "unloadScript", &plugin).await
 }
 
 /// Calls `method` of KWin's `org.kde.kwin.Scripting` and returns its result.
@@ -171,9 +212,9 @@ where
         .deserialize()?)
 }
 
-/// Writes the script, addressed to `service`, into a private directory under
-/// `$XDG_RUNTIME_DIR`, and returns its path.
-fn write_script(service: &str) -> Result<PathBuf, Error> {
+/// The private directory for the scripts under `$XDG_RUNTIME_DIR`, created if
+/// it is not there yet.
+pub fn script_dir() -> Result<PathBuf, Error> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
     let dir = PathBuf::from(runtime).join(PORTAL_APP_ID);
     fs::DirBuilder::new()
@@ -181,12 +222,28 @@ fn write_script(service: &str) -> Result<PathBuf, Error> {
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
-    let path = dir.join(SCRIPT_FILE);
-    let script = SCRIPT
+    Ok(dir)
+}
+
+/// Writes `script`, addressed to `interface` of `service`, as `file_name` into
+/// [`script_dir`], and returns its path.
+pub fn write_script(
+    file_name: &str,
+    script: &str,
+    service: &str,
+    interface: &str,
+) -> Result<PathBuf, Error> {
+    let dir = script_dir()?;
+    let path = dir.join(file_name);
+    let script = script
         .replace("@SERVICE@", service)
         .replace("@PATH@", OBJECT_PATH)
-        .replace("@INTERFACE@", INTERFACE);
-    fs::write(&path, script).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+        .replace("@INTERFACE@", interface);
+    fs::write(&path, script).map_err(|e| {
+        // It may be there in part, when the disk is full.
+        let _ = fs::remove_file(&path);
+        format!("Cannot write {}: {e}", path.display())
+    })?;
     Ok(path)
 }
 
