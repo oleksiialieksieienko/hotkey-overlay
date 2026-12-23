@@ -5,6 +5,7 @@
 //! Everything runs on one thread in a `calloop` event loop, without polling:
 //! the Wayland socket, the D-Bus futures and signals wake the loop only when needed.
 
+mod config_watch;
 mod install;
 mod kwin;
 mod portal;
@@ -18,7 +19,7 @@ use calloop::{
     signals::{Signal, Signals},
 };
 use calloop_wayland_source::WaylandSource;
-use hotkey_overlay_core::{Core, Event};
+use hotkey_overlay_core::{ConfigFolder, Core, Event};
 use smithay_client_toolkit::reexports::client::{Connection, globals::registry_queue_init};
 
 pub use install::install;
@@ -52,8 +53,9 @@ pub fn config_dir() -> Result<std::path::PathBuf, Error> {
 /// How long exiting waits for the KWin script to finish loading, to unload it.
 const KWIN_LOAD_WAIT: Duration = Duration::from_secs(1);
 
-/// Runs until SIGINT or SIGTERM, or until a fatal error.
-pub fn run(core: Core) -> Result<(), Error> {
+/// Runs until SIGINT or SIGTERM, or until a fatal error. `core` has already
+/// been fed what `config` read; it is fed again after every change in the folder.
+pub fn run(core: Core, config: ConfigFolder) -> Result<(), Error> {
     // First, before any thread starts: threads inherit the blocked signals.
     let signals = Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?;
 
@@ -95,6 +97,8 @@ pub fn run(core: Core) -> Result<(), Error> {
             }
         })
         .map_err(|e| format!("Cannot listen to the portal: {}", e.error))?;
+
+    let _watcher = config_watch::watch(config, &handle, &qh);
 
     let (kwin_sender, kwin_events) = channel::channel::<KwinEvent>();
     scheduler.schedule(kwin::run(kwin_sender))?;

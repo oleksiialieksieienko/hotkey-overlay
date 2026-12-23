@@ -8,6 +8,7 @@
 //! windows.
 
 mod cheat_sheet;
+mod config;
 mod layout;
 mod library;
 mod render;
@@ -19,6 +20,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 pub use cheat_sheet::{CheatSheet, Fit, Keys, ParseError, System, Target, parse};
+pub use config::ConfigFolder;
 pub use layout::{Content, Palette, Rgb, SectionView, ShortcutView};
 pub use library::{Found, Library, LoadError, error_line};
 pub use render::{Image, Renderer};

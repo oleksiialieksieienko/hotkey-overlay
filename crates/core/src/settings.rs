@@ -394,12 +394,22 @@ pub struct LoadedSettings {
 /// Reads `settings.yaml` in `config_dir`. A missing or empty file gives the
 /// defaults; so does an invalid one, together with its first problem, which is logged.
 pub fn load_settings(config_dir: &Path) -> LoadedSettings {
+    load_settings_remembering(config_dir, &mut None)
+}
+
+/// Like [`load_settings`], but an invalid file gives `last_valid`, if there is
+/// one, instead of the defaults; `last_valid` is then updated: it keeps the
+/// file read now if it is valid, and is forgotten if the file is gone.
+pub(crate) fn load_settings_remembering(
+    config_dir: &Path,
+    last_valid: &mut Option<Settings>,
+) -> LoadedSettings {
     let parsed = read_text(&config_dir.join(SETTINGS), SETTINGS).and_then(|text| {
         let Some(text) = text else {
-            return Ok(Settings::default());
+            return Ok(None);
         };
-        parse_settings(&text).map_err(|e| {
-            log::warn!("Using the default settings: {SETTINGS}: {}", e.detail);
+        parse_settings(&text).map(Some).map_err(|e| {
+            log::warn!("{SETTINGS}: {}", e.detail);
             LoadError {
                 path: SETTINGS.to_owned(),
                 location: e.location,
@@ -410,15 +420,20 @@ pub fn load_settings(config_dir: &Path) -> LoadedSettings {
     match parsed {
         Ok(settings) => {
             log::debug!("Settings: {settings:?}");
+            last_valid.clone_from(&settings);
             LoadedSettings {
-                settings,
-                ..LoadedSettings::default()
+                settings: settings.unwrap_or_default(),
+                error: None,
             }
         }
         Err(error) => {
             log::warn!("{error}");
+            match last_valid {
+                Some(_) => log::warn!("Using the last valid version of {SETTINGS}"),
+                None => log::warn!("Using the default settings"),
+            }
             LoadedSettings {
-                settings: Settings::default(),
+                settings: last_valid.clone().unwrap_or_default(),
                 error: Some(error),
             }
         }

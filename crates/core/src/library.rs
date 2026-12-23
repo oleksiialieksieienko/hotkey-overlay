@@ -1,6 +1,6 @@
 //! The Cheat sheets read from the configuration folder, and the problems found there.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -52,6 +52,11 @@ pub struct Library {
     errors: Vec<LoadError>,
 }
 
+/// The last valid version of each Cheat sheet file read in this run, by path
+/// relative to the configuration folder.
+#[derive(Debug, Default)]
+pub(crate) struct LastValid(HashMap<String, CheatSheet>);
+
 /// The Cheat sheet for a window, and the other Cheat sheets that fit it just as well.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found<'a> {
@@ -66,6 +71,13 @@ impl Library {
     /// included, except folders whose name starts with a dot. A missing folder
     /// is not an error. Invalid files are skipped and logged.
     pub fn load(config_dir: &Path) -> Self {
+        Self::load_remembering(config_dir, &mut LastValid::default())
+    }
+
+    /// Like [`Library::load`], but an invalid file is replaced by its version
+    /// in `last_valid`, if there is one; `last_valid` is then updated: it keeps
+    /// the files read now that are valid, and forgets those that are gone.
+    pub(crate) fn load_remembering(config_dir: &Path, last_valid: &mut LastValid) -> Self {
         let mut files = Vec::new();
         let mut errors = Vec::new();
         let root = config_dir.join(CHEAT_SHEETS);
@@ -80,19 +92,18 @@ impl Library {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => errors.push(io_error(CHEAT_SHEETS.to_owned(), e)),
         }
-
-        let mut texts = Vec::new();
-        for (path, file) in files {
-            match read_text(&file, &path) {
-                Ok(Some(text)) => texts.push((path, text)),
-                Ok(None) => {}
-                Err(e) => errors.push(e),
-            }
-        }
         for error in &errors {
             log::warn!("{error}");
         }
-        let mut library = Self::parse(texts);
+        let texts = files.into_iter().filter_map(|(path, file)| {
+            match read_text(&file, &path) {
+                Ok(Some(text)) => Some((path, Ok(text))),
+                // Gone between listing the folder and reading it.
+                Ok(None) => None,
+                Err(e) => Some((path, Err(e))),
+            }
+        });
+        let mut library = Self::build(texts, last_valid);
         library.errors.extend(errors);
         library.errors.sort_by_cached_key(|e| e.path.to_lowercase());
         library
@@ -101,24 +112,58 @@ impl Library {
     /// Builds the library from the texts of Cheat sheet files, each with its path
     /// relative to the configuration folder. Of two System cheat sheets for one
     /// operating system, the first by path is used and the other is a problem.
+    #[cfg(test)]
     pub(crate) fn parse(files: impl IntoIterator<Item = (String, String)>) -> Self {
+        Self::build(
+            files.into_iter().map(|(path, text)| (path, Ok(text))),
+            &mut LastValid::default(),
+        )
+    }
+
+    /// Builds the library from the texts of Cheat sheet files, or the problems
+    /// reading them, each with its path relative to the configuration folder;
+    /// see [`Library::load_remembering`] for `last_valid`.
+    fn build(
+        files: impl IntoIterator<Item = (String, Result<String, LoadError>)>,
+        last_valid: &mut LastValid,
+    ) -> Self {
         let mut files: Vec<_> = files.into_iter().collect();
         files.sort_by_cached_key(|(path, _)| path.to_lowercase());
+        last_valid
+            .0
+            .retain(|path, _| files.iter().any(|(p, _)| p == path));
         let mut library = Self::default();
         for (path, text) in files {
-            let sheet = match cheat_sheet::parse(&text) {
-                Ok(sheet) => sheet,
-                Err(e) => {
-                    log::warn!("Skipping {path}: {}", e.detail);
-                    library.errors.push(LoadError {
-                        path,
+            let parsed = text.inspect_err(|e| log::warn!("{e}")).and_then(|text| {
+                cheat_sheet::parse(&text).map_err(|e| {
+                    log::warn!("{path}: {}", e.detail);
+                    LoadError {
+                        path: path.clone(),
                         location: e.location,
                         message: e.message,
-                    });
-                    continue;
+                    }
+                })
+            });
+            let sheet = match parsed {
+                Ok(sheet) => {
+                    log::debug!("Loaded {path}");
+                    last_valid.0.insert(path.clone(), sheet.clone());
+                    sheet
+                }
+                Err(error) => {
+                    library.errors.push(error);
+                    match last_valid.0.get(&path) {
+                        Some(sheet) => {
+                            log::warn!("Using the last valid version of {path}");
+                            sheet.clone()
+                        }
+                        None => {
+                            log::warn!("Skipping {path}");
+                            continue;
+                        }
+                    }
                 }
             };
-            log::debug!("Loaded {path}");
             let Some(system) = sheet.system() else {
                 library.apps.push(Entry { path, sheet });
                 continue;
