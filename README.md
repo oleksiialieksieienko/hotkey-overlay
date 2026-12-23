@@ -58,6 +58,7 @@ If `~/.local/bin` is not in your `PATH`, write `~/.local/bin/hotkey-overlay` ins
 
 - `hotkey-overlay quit` stops the program until the next session. To start it again sooner, open Hotkey Overlay from the application menu.
 - `hotkey-overlay uninstall` stops the program and removes it, its menu entry and its autostart entry. Your keys and the configuration folder stay; delete `~/.config/hotkey-overlay` yourself if you do not need it.
+- `hotkey-overlay check` checks Settings and all Cheat sheets, prints a line for each file with a problem and exits with 1 if there are any. The program does not have to be running.
 - `hotkey-overlay --version` shows the version and the git commit.
 
 ## Keys
@@ -84,7 +85,7 @@ schema/           written by install: schemas and descriptions of both formats
 - How to write a Cheat sheet: [cheat-sheet-format.md](schema/cheat-sheet-format.md). To learn what to put in `match`, hold the Peek key in an App without a Cheat sheet: the Overlay shows its App id.
 - What can be set in `settings.yaml`: [settings-format.md](schema/settings-format.md).
 
-Changes are picked up as soon as you save. If a file has an error, the Overlay shows it at the top and goes on with the last valid version of that file. If there was none since the program started, it skips that Cheat sheet, or uses the default Settings.
+Changes are picked up as soon as you save. If a file has an error, the Overlay shows it at the top and goes on with the last valid version of that file. If there was none since the program started, it skips that Cheat sheet, or uses the default Settings. To see the problems of all files at once, run `hotkey-overlay check`.
 
 The System cheat sheet lists the default keys of KDE Plasma. If you changed some of them, edit `cheat-sheets/system-kde.yaml` to match, and put `highlight: true` on the Shortcuts you want to learn.
 

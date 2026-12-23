@@ -8,6 +8,7 @@ Settings hold one person's own preferences: the look of the Overlay, whether a t
 - Without the file, or with an empty one, the program uses the defaults below. Write only the fields you want to change.
 - The program picks up a change as soon as the file is saved, without a restart.
 - A file is checked as a whole. If anything in it is wrong, the program keeps using the last valid version it has read since it started, or the defaults for every field if there was none, and the Overlay shows the first problem at the top as `settings.yaml:line:column — message`. The log has the problem with an excerpt of the file around it.
+- `hotkey-overlay check` checks the file as it is now, together with all Cheat sheets, prints the problems in the same form and exits with 1 if there are any. It does not need the program to be running.
 - Unknown fields are errors, so a typo such as `colour` is reported instead of ignored.
 
 To get completion and checking in an editor with the YAML language server, start the file with:

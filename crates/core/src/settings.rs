@@ -382,7 +382,7 @@ pub fn parse_settings(yaml: &str) -> Result<Settings, ParseError> {
 }
 
 /// The Settings file inside the configuration folder.
-const SETTINGS: &str = "settings.yaml";
+pub(crate) const SETTINGS: &str = "settings.yaml";
 
 /// The Settings to use, and why the file could not be used, if it could not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

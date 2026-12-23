@@ -9,6 +9,7 @@
 //! windows.
 
 mod cheat_sheet;
+mod check;
 mod config;
 mod layout;
 mod library;
@@ -24,6 +25,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub use cheat_sheet::{CheatSheet, Fit, Keys, ParseError, System, Target, parse};
+pub use check::{Checked, check};
 pub use config::ConfigFolder;
 pub use layout::{Content, Palette, Rgb, SectionView, ShortcutView};
 pub use library::{Found, Library, LoadError, error_line};

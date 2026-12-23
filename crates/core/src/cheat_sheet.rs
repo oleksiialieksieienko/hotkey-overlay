@@ -363,6 +363,27 @@ impl CheatSheet {
             .then_some(Fit::KeyAndTitle)
     }
 
+    /// Whether this Cheat sheet and `other` are bound to fit some App equally
+    /// well: on one operating system they share a key, and either neither has
+    /// `title` or they share a part of it, ignoring case. Different parts that
+    /// one window title happens to contain are not looked for. Follows the
+    /// matching rule of [`CheatSheet::fit`]: change them together.
+    pub(crate) fn ties_with(&self, other: &CheatSheet) -> bool {
+        let (Target::App(a), Target::App(b)) = (&self.target, &other.target) else {
+            return false;
+        };
+        let on_windows = a.windows.as_ref().zip(b.windows.as_ref());
+        let on_kde = a.kde.as_ref().zip(b.kde.as_ref());
+        on_windows.is_some_and(|(a, b)| {
+            (share_key(&a.exe, &b.exe) || share_key(&a.aumid, &b.aumid))
+                && titles_tie(&a.title, &b.title)
+        }) || on_kde.is_some_and(|(a, b)| {
+            (share_key(&a.desktop_file, &b.desktop_file)
+                || share_key(&a.resource_class, &b.resource_class))
+                && titles_tie(&a.title, &b.title)
+        })
+    }
+
     /// The operating system this is the System cheat sheet of, if it is one.
     pub fn system(&self) -> Option<System> {
         match self.target {
@@ -378,6 +399,18 @@ fn any_equal(keys: &[String], value: &str) -> bool {
         && keys
             .iter()
             .any(|key| key.to_lowercase() == value.to_lowercase())
+}
+
+/// Whether some window key is one of both `a` and `b`.
+fn share_key(a: &[String], b: &[String]) -> bool {
+    a.iter().any(|key| any_equal(b, key))
+}
+
+/// Whether `title` lists are both empty or have a part in common, ignoring case.
+fn titles_tie(a: &[Text], b: &[Text]) -> bool {
+    (a.is_empty() && b.is_empty())
+        || a.iter()
+            .any(|a| b.iter().any(|b| a.0.to_lowercase() == b.0.to_lowercase()))
 }
 
 /// Why a Cheat sheet file is invalid: the first problem in it.

@@ -8,6 +8,7 @@ A Cheat sheet lists the Shortcuts of one App. Hotkey Overlay shows it while the 
 - Files live in `cheat-sheets/` in the configuration folder: `~/.config/hotkey-overlay/cheat-sheets/` on KDE Plasma, `%APPDATA%\HotkeyOverlay\cheat-sheets\` on Windows. Subfolders are read too, except folders whose name starts with a dot (such as `.git`).
 - The file name is free and does not affect matching.
 - A file is checked as a whole. If anything in it is wrong, the program keeps using the last valid version of the file it has read since it started, or skips the file if there was none. Checking stops at the first problem in a file. While files have problems, the Overlay shows the first of them at the top as `path:line:column — message (+N more errors)`, where N counts the problems in the other files. The log has each problem with an excerpt of the file around it.
+- `hotkey-overlay check` prints the problem of every file, one per line as `path:line:column — message` (without `:line:column` when there is no single place, as for a conflict), and exits with 1 if there are any. It looks at the files as they are now, not at the last valid versions, and does not need the program to be running.
 - Unknown fields are errors, so a typo such as `colour` is reported instead of ignored.
 
 To get completion and checking in an editor with the YAML language server, start the file with:
@@ -105,7 +106,7 @@ A terminal shows the name of the program only if the program sets the window tit
 ### When several Cheat sheets fit
 
 - A Cheat sheet with `title` wins over one without it, wherever their files are.
-- Among Cheat sheets that fit equally well, the first by path relative to `cheat-sheets/` wins, comparing paths with `/` between folders and ignoring case. The others are ignored for this App: the log warns about each, and the Overlay shows a line such as `cheat-sheets/b.yaml — ignored: cheat-sheets/a.yaml is for the same app` at the top.
+- Among Cheat sheets that fit equally well, the first by path relative to `cheat-sheets/` wins, comparing paths with `/` between folders and ignoring case. The others are ignored for this App: the log warns about each, and the Overlay shows a line such as `cheat-sheets/b.yaml — ignored: cheat-sheets/a.yaml is for the same app` at the top. `hotkey-overlay check` reports the conflicts that need no window to be seen, for both operating systems: two Cheat sheets with the same key, both without `title` or with the same part in it.
 - When no Cheat sheet fits, the Overlay shows `No cheat sheet for <App id>` and the System cheat sheet below it.
 
 ## System cheat sheet

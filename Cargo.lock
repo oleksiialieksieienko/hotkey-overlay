@@ -500,6 +500,7 @@ dependencies = [
  "hotkey-overlay-core",
  "hotkey-overlay-platform-kde",
  "log",
+ "tempfile",
 ]
 
 [[package]]

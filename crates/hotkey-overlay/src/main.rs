@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: hotkey-overlay [--verbose] [install | uninstall | quit]
+Usage: hotkey-overlay [--verbose] [install | uninstall | quit | check]
 
 Shows the cheat sheet of the current app while the Peek key is held, and
 the system cheat sheet while the System peek key is held.
@@ -16,9 +16,12 @@ Commands:
   uninstall      Stop the running copy and remove the installed files;
                  settings and cheat sheets stay
   quit           Stop the running copy
+  check          Check settings and cheat sheets without starting anything:
+                 print each problem and exit with 1 if there are any
 
 Options:
-  -v, --verbose  Log details, not only warnings and errors
+  -v, --verbose  Log details, not only warnings and errors;
+                 `check` keeps no log
   -V, --version  Show the version and the git commit
   -h, --help     Show this help";
 
@@ -36,6 +39,7 @@ enum Command {
     Install,
     Uninstall,
     Quit,
+    Check,
 }
 
 impl Command {
@@ -45,6 +49,7 @@ impl Command {
             Self::Install => "Install",
             Self::Uninstall => "Uninstall",
             Self::Quit => "Quit",
+            Self::Check => "Check",
         }
     }
 }
@@ -58,6 +63,7 @@ fn main() -> ExitCode {
             "install" if command.is_none() => command = Some(Command::Install),
             "uninstall" if command.is_none() => command = Some(Command::Uninstall),
             "quit" if command.is_none() => command = Some(Command::Quit),
+            "check" if command.is_none() => command = Some(Command::Check),
             "-V" | "--version" => {
                 println!("{VERSION}");
                 return ExitCode::SUCCESS;
@@ -72,11 +78,14 @@ fn main() -> ExitCode {
             }
         }
     }
-    init_log(verbose);
+    // `check` prints the problems itself; the log would repeat them.
+    if !matches!(command, Some(Command::Check)) {
+        init_log(verbose);
+    }
 
     if let Some(command) = command {
         return match self::command(command) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(code) => code,
             Err(error) => {
                 eprintln!("{} failed: {error}", command.name());
                 ExitCode::FAILURE
@@ -125,19 +134,61 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     hotkey_overlay_platform_kde::run(core, config)
 }
 
+/// Prints the problems in the configuration folder, one per line, or how many
+/// files were checked if there are none.
+fn check() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let config_dir = config_dir()?;
+    let checked = hotkey_overlay_core::check(&config_dir);
+    for problem in &checked.problems {
+        println!("{problem}");
+    }
+    if !checked.problems.is_empty() {
+        return Ok(ExitCode::FAILURE);
+    }
+    let files = match checked.files {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    };
+    println!("No problems in {}: {files} checked", config_dir.display());
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(target_os = "linux")]
-fn command(command: Command) -> Result<(), Box<dyn std::error::Error>> {
+use hotkey_overlay_platform_kde::config_dir;
+
+/// The configuration folder: `%APPDATA%\HotkeyOverlay`. Here only until there is
+/// a Windows backend crate to hold it (ADR 0002).
+#[cfg(windows)]
+fn config_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    std::env::var_os("APPDATA")
+        .map(|dir| std::path::PathBuf::from(dir).join("HotkeyOverlay"))
+        .filter(|dir| dir.is_absolute())
+        .ok_or_else(|| "APPDATA is not set to an absolute path".into())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn config_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    Err("This platform is not supported yet".into())
+}
+
+#[cfg(target_os = "linux")]
+fn command(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
     use hotkey_overlay_platform_kde as kde;
     match command {
-        Command::Install => kde::install(),
-        Command::Uninstall => kde::uninstall(),
-        Command::Quit => kde::quit(),
+        Command::Install => kde::install()?,
+        Command::Uninstall => kde::uninstall()?,
+        Command::Quit => kde::quit()?,
+        Command::Check => return check(),
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn command(_: Command) -> Result<(), Box<dyn std::error::Error>> {
-    Err("This platform is not supported yet".into())
+fn command(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    match command {
+        Command::Check => check(),
+        _ => Err("This platform is not supported yet".into()),
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

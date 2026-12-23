@@ -11,5 +11,8 @@ hotkey-overlay-core.workspace = true
 log.workspace = true
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 hotkey-overlay-platform-kde.workspace = true
