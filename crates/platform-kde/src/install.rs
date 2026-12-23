@@ -127,7 +127,8 @@ fn start(binary: &Path) -> Result<(), Error> {
 }
 
 /// Puts `source` at `paths.binary` and writes the `.desktop` files that start
-/// it: one for the menu and the portal, one for autostart.
+/// it: one for the menu and the portal, one for autostart, which keeps
+/// autostart off if it was turned off.
 fn install_files(source: &Path, paths: &Paths) -> Result<(), Error> {
     // Copying to a new file also covers installing from `paths.binary` itself.
     replace_file(&paths.binary, |temp| {
@@ -142,11 +143,35 @@ fn install_files(source: &Path, paths: &Paths) -> Result<(), Error> {
         )
     })?;
     let entry = desktop_entry(&paths.binary);
-    for file in [&paths.desktop_file, &paths.autostart_file] {
-        replace_file(file, |temp| fs::write(temp, &entry))
+    // Turned off in System Settings → Autostart: stays off.
+    let autostart_entry = match fs::read_to_string(&paths.autostart_file) {
+        Ok(old) if is_hidden(&old) => format!("{entry}Hidden=true\n"),
+        _ => entry.clone(),
+    };
+    for (file, entry) in [
+        (&paths.desktop_file, &entry),
+        (&paths.autostart_file, &autostart_entry),
+    ] {
+        replace_file(file, |temp| fs::write(temp, entry))
             .map_err(|e| format!("Cannot write {}: {e}", file.display()))?;
     }
     Ok(())
+}
+
+/// Whether a `.desktop` file has `Hidden=true` in its `[Desktop Entry]` group:
+/// for autostart, the entry is turned off.
+fn is_hidden(desktop_file: &str) -> bool {
+    let mut in_entry = false;
+    desktop_file.lines().map(str::trim).any(|line| {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            return false;
+        }
+        in_entry
+            && line
+                .split_once('=')
+                .is_some_and(|(key, value)| key.trim() == "Hidden" && value.trim() == "true")
+    })
 }
 
 /// Removes what [`install_files`] put in place and returns the files that
@@ -266,6 +291,27 @@ mod tests {
         let autostart = std::fs::read_to_string(&paths.autostart_file).unwrap();
         assert!(autostart.starts_with("[Desktop Entry]\n"), "{autostart}");
         assert!(autostart.contains(&exec), "{autostart}");
+    }
+
+    #[test]
+    fn reinstalling_keeps_autostart_turned_off() {
+        let home = TempDir::new("autostart-off");
+        let source = home.0.join("hotkey-overlay");
+        std::fs::write(&source, b"binary").unwrap();
+        let paths = paths_in(&home.0);
+        install_files(&source, &paths).unwrap();
+        // What System Settings → Autostart leaves when the entry is turned off.
+        let off = std::fs::read_to_string(&paths.autostart_file).unwrap() + "Hidden=true\n";
+        std::fs::write(&paths.autostart_file, off).unwrap();
+
+        install_files(&source, &paths).unwrap();
+
+        let autostart = std::fs::read_to_string(&paths.autostart_file).unwrap();
+        assert!(autostart.contains("\nHidden=true\n"), "{autostart}");
+        let exec = format!("Exec={}\n", paths.binary.display());
+        assert!(autostart.contains(&exec), "{autostart}");
+        let menu = std::fs::read_to_string(&paths.desktop_file).unwrap();
+        assert!(!menu.contains("Hidden"), "{menu}");
     }
 
     #[test]
