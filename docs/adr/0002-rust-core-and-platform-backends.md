@@ -14,7 +14,7 @@ Hotkey Overlay пишемо на Rust як Cargo workspace. Крейт `core` н
 
 **Бібліотеки для кожної платформи.**
 - KDE: `smithay-client-toolkit` (шар `overlay`, `namespace="utility"`), `ashpd` (портал GlobalShortcuts), `zbus` і вбудований KWin script для активного App. Запасний варіант через внутрішній `org.kde.kglobalaccel` свідомо не пишемо, доки портал не підведе.
-- Windows: лише `windows-sys` (`WH_KEYBOARD_LL` на окремому потоці, `SetWinEventHook`, `UpdateLayeredWindow`). COM і Direct2D не потрібні.
+- Windows: лише `windows-sys` і, як на KDE, `notify` для змін у теці конфігурації (`WH_KEYBOARD_LL` на окремому потоці, `SetWinEventHook`, `UpdateLayeredWindow`). Direct2D не потрібен, а COM — лише щоб прочитати AUMID вікна (`IPropertyStore`): `windows-sys` не має COM-інтерфейсів, тож два потрібні методи описано вручну, без crate `windows`.
 
 **Модель виконання** подієва, без опитування й без `tokio` multi-thread. Якщо `zbus`/`ashpd` вимагатимуть executor, беремо найлегший однопотоковий.
 

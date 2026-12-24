@@ -115,7 +115,7 @@ Hotkey Overlay показує поверх екрана Cheat sheet активн
 
 **У VM** (приймання тікетів 9–11):
 - утримання й тап Peek key і System peek key: у VM це F9 і Shift+F9 із Settings, бо ScrollLock перехоплює Hotkey Overlay на хості;
-- App id і AUMID, PWA в Chrome і Edge (схема `MSEdge._crx_…` не перевірена);
+- App id і AUMID, PWA в Chrome і Edge (в Edge це не `MSEdge._crx_…`, а AUMID пакета, див. [31](issues/31-windows-active-app.md));
 - класи вікон робочого столу й taskbar, що стає foreground-вікном, коли відкриті Start і пошук;
 - стан Peek key, коли під час утримання фокус переходить на elevated-вікно, і Win+L під час утримання (страхувальний таймер);
 - `install`, Run-ключ, `uninstall`, один екземпляр.

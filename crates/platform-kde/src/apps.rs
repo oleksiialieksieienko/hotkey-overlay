@@ -163,15 +163,8 @@ fn describe(json: &str, titles: bool) -> Result<String, serde_json::Error> {
 
 /// The fields of `match.kde` that fit one App.
 fn match_fields(app: &OpenApp) -> String {
-    let AppKeys::Kde {
-        desktop_file,
-        resource_class,
-    } = &app.keys;
     let mut text = String::new();
-    for (name, value) in [
-        ("desktop_file", desktop_file),
-        ("resource_class", resource_class),
-    ] {
+    for (name, value) in app.keys.fields() {
         if !value.is_empty() {
             text.push_str(&format!("{name}: [{}]\n", quoted(value)));
         }

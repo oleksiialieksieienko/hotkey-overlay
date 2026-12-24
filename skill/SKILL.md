@@ -5,7 +5,7 @@ description: Configures Hotkey Overlay, the program that shows an app's keyboard
 
 # Hotkey Overlay
 
-The configuration folder is three levels above this file; all paths here start from it. If `hotkey-overlay` is not in `PATH`, on Linux run `~/.local/bin/hotkey-overlay`.
+The configuration folder is three levels above this file; all paths here start from it. If `hotkey-overlay` is not in `PATH`, run `~/.local/bin/hotkey-overlay` on Linux and `%LOCALAPPDATA%\Programs\HotkeyOverlay\hotkey-overlay.exe` on Windows.
 
 Talk to the user in their language.
 

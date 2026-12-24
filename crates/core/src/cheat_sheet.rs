@@ -349,6 +349,13 @@ impl CheatSheet {
                     &kde.title,
                 )
             }
+            AppKeys::Windows { exe, aumid, .. } => {
+                let windows = matches.windows.as_ref()?;
+                (
+                    any_equal(&windows.exe, exe) || any_equal(&windows.aumid, aumid),
+                    &windows.title,
+                )
+            }
         };
         if !key_fits {
             return None;

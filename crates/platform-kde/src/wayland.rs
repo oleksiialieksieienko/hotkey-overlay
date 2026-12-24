@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use hotkey_overlay_core::{Command, Core, Event, Frame, Monitor, MonitorId};
+use hotkey_overlay_core::{Command, Core, Event, Frame, Monitor, MonitorId, Scale};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_registry,
@@ -138,7 +138,7 @@ impl State {
             Ok(region) => layer.set_input_region(Some(region.wl_region())),
             Err(e) => log::error!("Cannot create an empty input region: {e}"),
         }
-        if layer.set_buffer_scale(frame.scale).is_err() {
+        if layer.set_buffer_scale(frame.scale.factor() as u32).is_err() {
             log::warn!("The compositor does not support buffer scale");
         }
         // The first commit carries no buffer; the buffer follows the configure.
@@ -231,7 +231,7 @@ impl State {
                     y,
                     width: width.max(0) as u32,
                     height: height.max(0) as u32,
-                    scale: scale as u32,
+                    scale: Scale::whole(scale as u32),
                 })
             })
             .collect();

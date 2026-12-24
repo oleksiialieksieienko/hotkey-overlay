@@ -9,15 +9,27 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::PCWSTR;
 use windows_sys::w;
 
-use crate::monitors::Screen;
+use crate::screen::Screen;
 use crate::{Error, last_error};
 
 /// Posted to the window when the monitors may have changed.
 pub const MONITORS_CHANGED: u32 = WM_APP;
 /// Posted to the window when the hook has put an event in its channel.
 pub const KEY_EVENT: u32 = WM_APP + 1;
+/// Posted to the window when the active window may have changed.
+pub const ACTIVE_WINDOW_CHANGED: u32 = WM_APP + 2;
+/// Posted to the window when the screen got locked.
+pub const SCREEN_LOCKED: u32 = WM_APP + 3;
+/// Posted to the window when another desktop came up, such as a UAC prompt.
+pub const DESKTOP_SWITCHED: u32 = WM_APP + 4;
+/// Posted to the window when something in the configuration folder changed.
+pub const CONFIG_CHANGED: u32 = WM_APP + 5;
+
+/// The class of the window, by which another process finds it.
+pub const CLASS_NAME: PCWSTR = w!("HotkeyOverlay");
 
 /// The window of the Overlay.
 pub struct OverlayWindow {
@@ -27,12 +39,11 @@ pub struct OverlayWindow {
 impl OverlayWindow {
     /// Creates the window, hidden.
     pub fn new() -> Result<Self, Error> {
-        let class_name = w!("HotkeyOverlay");
         let instance = unsafe { GetModuleHandleW(ptr::null()) };
         let class = WNDCLASSW {
             lpfnWndProc: Some(on_message),
             hInstance: instance,
-            lpszClassName: class_name,
+            lpszClassName: CLASS_NAME,
             ..Default::default()
         };
         if unsafe { RegisterClassW(&class) } == 0 {
@@ -45,7 +56,7 @@ impl OverlayWindow {
                     | WS_EX_NOACTIVATE
                     | WS_EX_TOPMOST
                     | WS_EX_TOOLWINDOW,
-                class_name,
+                CLASS_NAME,
                 w!("Hotkey Overlay"),
                 WS_POPUP,
                 0,
@@ -184,6 +195,12 @@ unsafe extern "system" fn on_message(
     match message {
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
             unsafe { PostMessageW(window, MONITORS_CHANGED, 0, 0) };
+            0
+        }
+        WM_WTSSESSION_CHANGE => {
+            if wparam == WTS_SESSION_LOCK as WPARAM {
+                unsafe { PostMessageW(window, SCREEN_LOCKED, 0, 0) };
+            }
             0
         }
         WM_DESTROY => {

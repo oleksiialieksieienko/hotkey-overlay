@@ -12,6 +12,7 @@ use cosmic_text::{
 };
 use tiny_skia::Pixmap;
 
+use crate::Scale;
 use crate::layout::{
     Layout, Measure, OUTLINE, Palette, Rgb, SHADOW_BLUR, SHADOW_OFFSET, line_height, reach,
 };
@@ -195,13 +196,12 @@ impl Renderer {
         buffer
     }
 
-    /// Draws `layout` at `scale` physical pixels per logical pixel, in the
-    /// colours of `palette`. The image covers `layout.rect`.
-    pub fn render(&mut self, layout: &Layout, palette: Palette, scale: u32) -> Image {
-        let scale = scale.max(1);
-        let s = scale as f32;
-        let width = layout.rect.width.max(1) * scale;
-        let height = layout.rect.height.max(1) * scale;
+    /// Draws `layout` at `scale`, in the colours of `palette`. The image covers
+    /// `layout.rect`.
+    pub fn render(&mut self, layout: &Layout, palette: Palette, scale: Scale) -> Image {
+        let s = scale.factor();
+        let width = scale.physical_length(layout.rect.width.max(1));
+        let height = scale.physical_length(layout.rect.height.max(1));
         let (w, h) = (width as usize, height as usize);
         let mut fill = Pixmap::new(width, height).expect("rect is never empty");
         let mut outline = vec![0u8; w * h];
@@ -362,7 +362,7 @@ mod tests {
         let mut renderer = Renderer::new();
         let layout = two_lines(&mut renderer);
         for scale in [1, 2] {
-            let image = renderer.render(&layout, Palette::default(), scale);
+            let image = renderer.render(&layout, Palette::default(), Scale::whole(scale));
             assert_eq!(image.width, layout.rect.width * scale);
             assert_eq!(image.height, layout.rect.height * scale);
             assert_eq!(
@@ -376,7 +376,7 @@ mod tests {
     fn each_line_has_its_colour_with_an_outline_on_a_transparent_background() {
         let mut renderer = Renderer::new();
         let layout = two_lines(&mut renderer);
-        let image = renderer.render(&layout, Palette::default(), 1);
+        let image = renderer.render(&layout, Palette::default(), Scale::whole(1));
         assert_eq!(image.pixel(0, 0)[3], 0, "corner is transparent");
         assert!(count(&image, [255, 255, 255, 255]) > 50, "white text");
         assert!(
@@ -406,7 +406,7 @@ mod tests {
             highlight: Rgb([0xff, 0x00, 0x00]),
             outline: Rgb([0xff, 0xff, 0xff]),
         };
-        let image = renderer.render(&layout, palette, 1);
+        let image = renderer.render(&layout, palette, Scale::whole(1));
         assert!(count(&image, [0x20, 0x40, 0x60, 255]) > 50);
         assert!(count(&image, [0xff, 0x00, 0x00, 255]) > 50);
         assert!(count(&image, [255, 255, 255, 255]) > 100, "white outline");
@@ -417,7 +417,7 @@ mod tests {
     fn pixels_are_premultiplied() {
         let mut renderer = Renderer::new();
         let layout = two_lines(&mut renderer);
-        let image = renderer.render(&layout, Palette::default(), 2);
+        let image = renderer.render(&layout, Palette::default(), Scale::whole(2));
         for p in image.pixels.as_chunks::<4>().0.iter() {
             assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3], "{p:?}");
         }

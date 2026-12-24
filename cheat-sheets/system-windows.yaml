@@ -1,22 +1,121 @@
 # yaml-language-server: $schema=../schema/cheat-sheet.schema.json
 # System cheat sheet of Windows: shown by the System peek key, on the desktop
 # and the taskbar, and under the App id when an App has no Cheat sheet.
-# A skeleton for now; the real content comes later.
+# The keys are the defaults of Windows 11. Move `highlight: true` to the
+# Shortcuts you want to learn now.
 format: 1
 name: Windows
 system: windows
 sections:
   - name: Windows
     shortcuts:
+      - keys: Win+Left
+        title: Snap to the left half
+        description: Press Win+Up or Win+Down right after it for a quarter of the screen.
+        highlight: true
+      - keys: Win+Right
+        title: Snap to the right half
+      - keys: Win+Z
+        title: Snap layouts
       - keys: Win+Up
         title: Maximize
+      - keys: Win+Down
+        title: Restore, then minimize
       - keys: Alt+F4
         title: Close window
-      - keys: Win+Tab
-        title: Task view
-  - name: Desktop
+      - keys: Shift+Win+Right
+        title: Move to next screen
+      - keys: Win+Home
+        title: Minimize all others
+      - keys: Alt+Space
+        title: Window menu
+  - name: Switching
     shortcuts:
+      - keys: Win+Tab
+        title: Task View
+        description: All windows and virtual desktops at a glance.
+        highlight: true
+      - keys: Alt+Tab
+        title: Next window
+      - keys: Win+1
+        title: First app on the taskbar
+      - keys: Shift+Win+1
+        title: Another window of that app
+      - keys: Win+D
+        title: Show the desktop
+      - keys: Win+,
+        title: Peek at the desktop
+  - name: Virtual desktops
+    shortcuts:
+      - keys: Ctrl+Win+D
+        title: New desktop
+      - keys: Ctrl+Win+Right
+        title: Desktop to the right
+      - keys: Ctrl+Win+Left
+        title: Desktop to the left
+      - keys: Ctrl+Win+F4
+        title: Close this desktop
+  - name: Launch
+    shortcuts:
+      - keys: Win
+        title: Start
+      - keys: Win+S
+        title: Search
       - keys: Win+E
         title: File Explorer
+      - keys: Win+I
+        title: Settings
+      - keys: Win+X
+        title: Quick Link menu
+        description: Terminal, Device Manager, Disk Management and other system tools in one menu.
+        highlight: true
+      - keys: Win+R
+        title: Run
+      - keys: Ctrl+Shift+Esc
+        title: Task Manager
+  - name: Screenshots
+    shortcuts:
+      - keys: Shift+Win+S
+        title: Capture a region
+        description: Copies it to the clipboard. Click the notification to mark it up or save it.
+        highlight: true
+      - keys: Alt+PrintScreen
+        title: Copy the active window
+      - keys: Win+PrintScreen
+        title: Save the entire screen
+      - keys: Shift+Win+R
+        title: Record a region
+      - keys: Shift+Win+T
+        title: Copy text from the screen
+  - name: Tools
+    shortcuts:
+      - keys: Win+V
+        title: Clipboard history
+        description: Pick something you copied earlier. The first time, Windows asks to turn it on.
+        highlight: true
+      - keys: Win+.
+        title: Emoji and symbols
+      - keys: Win+H
+        title: Voice typing
+      - keys: Win+Space
+        title: Next keyboard layout
+      - keys: Win++
+        title: Zoom in
+      - keys: Win+-
+        title: Zoom out
+      - keys: Win+Esc
+        title: Zoom off
+  - name: Session
+    shortcuts:
       - keys: Win+L
         title: Lock screen
+      - keys: Ctrl+Alt+Delete
+        title: Security options
+      - keys: Win+A
+        title: Quick settings
+      - keys: Win+N
+        title: Notifications and calendar
+      - keys: Win+P
+        title: Screen layout
+      - keys: Win+K
+        title: Cast to a screen

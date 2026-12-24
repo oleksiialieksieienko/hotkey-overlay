@@ -1,7 +1,7 @@
 //! Platform-independent core of Hotkey Overlay.
 //!
 //! The core is a state machine. A platform backend feeds it [`Event`]s (Peek key
-//! pressed or released, the screen locked, the list of monitors, the active
+//! pressed, released or lost, the screen locked, the list of monitors, the active
 //! App, the Cheat sheets and the Settings read from files) and carries out the
 //! [`Command`] it returns: show a ready RGBA buffer on monitor M in rectangle
 //! R, or hide it.
@@ -15,6 +15,7 @@ mod layout;
 mod library;
 mod placement;
 mod render;
+mod scale;
 #[cfg(test)]
 mod schema_files;
 mod settings;
@@ -30,6 +31,7 @@ pub use config::ConfigFolder;
 pub use layout::{Content, Palette, Rgb, SectionView, ShortcutView};
 pub use library::{Found, Library, LoadError, error_line};
 pub use render::{Image, Renderer};
+pub use scale::Scale;
 pub use settings::{
     Key, KeyCombination, LoadedSettings, Modifiers, Settings, WindowsKeys, load_settings,
     parse_settings,
@@ -68,8 +70,7 @@ pub struct Monitor {
     pub width: u32,
     /// Logical height in pixels.
     pub height: u32,
-    /// Integer scale: physical pixels per logical pixel.
-    pub scale: u32,
+    pub scale: Scale,
 }
 
 /// A rectangle in logical pixels, relative to the top-left corner of its monitor.
@@ -89,7 +90,33 @@ pub enum AppKeys {
         desktop_file: String,
         resource_class: String,
     },
+    /// Windows: the file name of the executable and the AppUserModelID, empty
+    /// if there is none.
+    Windows {
+        exe: String,
+        aumid: String,
+        /// The class of the window. Cheat sheets do not match it: it only tells
+        /// the desktop and the taskbar from File Explorer, all `explorer.exe`.
+        window_class: String,
+    },
 }
+
+/// Windows programs that are nothing but parts of the shell: Start, search, the
+/// notification centre and the quick settings.
+const WINDOWS_SHELL_EXES: [&str; 4] = [
+    "StartMenuExperienceHost.exe",
+    "SearchHost.exe",
+    "ShellExperienceHost.exe",
+    "ShellHost.exe",
+];
+
+/// Classes of the `explorer.exe` windows that are the desktop and the taskbars.
+const EXPLORER_SHELL_CLASSES: [&str; 4] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+];
 
 /// Where the active window is, in logical pixels of the global desktop space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,11 +144,27 @@ impl AppKeys {
     pub fn system(&self) -> System {
         match self {
             AppKeys::Kde { .. } => System::Kde,
+            AppKeys::Windows { .. } => System::Windows,
+        }
+    }
+
+    /// The keys a Cheat sheet matches, each with its name there.
+    pub fn fields(&self) -> [(&'static str, &str); 2] {
+        match self {
+            AppKeys::Kde {
+                desktop_file,
+                resource_class,
+            } => [
+                ("desktop_file", desktop_file),
+                ("resource_class", resource_class),
+            ],
+            AppKeys::Windows { exe, aumid, .. } => [("exe", exe), ("aumid", aumid)],
         }
     }
 
     /// Whether these are the keys of the shell of the operating system, which is
-    /// not an App. On KDE this is `plasmashell`, the desktop and the panels.
+    /// not an App. On KDE this is `plasmashell`, the desktop and the panels; on
+    /// Windows the desktop, the taskbar, Start, search and the notification centre.
     pub fn is_shell(&self) -> bool {
         match self {
             AppKeys::Kde {
@@ -130,6 +173,15 @@ impl AppKeys {
             } => {
                 desktop_file.eq_ignore_ascii_case("org.kde.plasmashell")
                     || resource_class.eq_ignore_ascii_case("plasmashell")
+            }
+            AppKeys::Windows {
+                exe, window_class, ..
+            } => {
+                let is_one_of =
+                    |value: &str, list: &[&str]| list.iter().any(|x| x.eq_ignore_ascii_case(value));
+                is_one_of(exe, &WINDOWS_SHELL_EXES)
+                    || exe.eq_ignore_ascii_case("explorer.exe")
+                        && is_one_of(window_class, &EXPLORER_SHELL_CLASSES)
             }
         }
     }
@@ -142,7 +194,8 @@ impl ActiveWindow {
         self.keys.is_shell()
     }
 
-    /// The App id as the Overlay shows it: `desktop_file · resource_class · title` on KDE.
+    /// The App id as the Overlay shows it: `desktop_file · resource_class · title`
+    /// on KDE, `exe · AUMID · title` on Windows.
     pub fn app_id(&self) -> String {
         let field = |s: &str| {
             if s.is_empty() {
@@ -151,17 +204,8 @@ impl ActiveWindow {
                 s.to_owned()
             }
         };
-        let fields = match &self.keys {
-            AppKeys::Kde {
-                desktop_file,
-                resource_class,
-            } => [
-                field(desktop_file),
-                field(resource_class),
-                field(&self.title),
-            ],
-        };
-        fields.join(" · ")
+        let [(_, first), (_, second)] = self.keys.fields();
+        [first, second, &self.title].map(field).join(" · ")
     }
 }
 
@@ -182,6 +226,9 @@ pub enum Event {
     SettingsLoaded(LoadedSettings),
     /// The screen got locked: the Overlay hides, and the keys held or toggled on are forgotten.
     ScreenLocked,
+    /// The platform can no longer tell when the keys held go up: they are
+    /// forgotten. An Overlay toggled on stays.
+    PeekKeysLost,
 }
 
 /// What the core wants on screen.
@@ -190,8 +237,8 @@ pub struct Frame {
     pub monitor: MonitorId,
     /// Where the buffer goes, in logical pixels.
     pub rect: Rect,
-    /// Physical pixels per logical pixel; `image` is `rect` × `scale` in size.
-    pub scale: u32,
+    /// `image` is `rect` × `scale` in size, rounded up.
+    pub scale: Scale,
     pub image: Rc<Image>,
 }
 
@@ -239,7 +286,7 @@ struct Press {
 struct AreaSize {
     width: u32,
     height: u32,
-    scale: u32,
+    scale: Scale,
 }
 
 /// The content laid out and rendered for one placement area.
@@ -316,6 +363,7 @@ impl Core {
             Event::SystemPeekPressed => self.press(PeekKey::System, now),
             Event::SystemPeekReleased => self.release(PeekKey::System, now),
             Event::ScreenLocked => self.forget_keys_and_hide(),
+            Event::PeekKeysLost => self.lose_held_keys(),
             Event::MonitorsChanged(monitors) => {
                 log::debug!("Monitors: {monitors:?}");
                 self.monitors = monitors;
@@ -391,6 +439,18 @@ impl Core {
             self.toggled = Some(key);
         }
         if self.held.is_empty() && self.toggled.is_none() {
+            return self.hide();
+        }
+        self.refresh()
+    }
+
+    /// Forgets the keys held, as if they went up, but never as a tap.
+    fn lose_held_keys(&mut self) -> Option<Command> {
+        if self.held.is_empty() {
+            return None;
+        }
+        self.held.clear();
+        if self.toggled.is_none() {
             return self.hide();
         }
         self.refresh()
@@ -527,7 +587,7 @@ impl Core {
         )?;
         self.placement = Some(placement);
         let area = placement.area;
-        let scale = placement.monitor.scale.max(1);
+        let scale = placement.monitor.scale;
         let size = AreaSize {
             width: area.width,
             height: area.height,
@@ -615,6 +675,10 @@ mod tests {
     use super::*;
 
     fn monitor(id: u32, width: u32, height: u32, scale: u32) -> Monitor {
+        scaled_monitor(id, width, height, Scale::whole(scale))
+    }
+
+    fn scaled_monitor(id: u32, width: u32, height: u32, scale: Scale) -> Monitor {
         Monitor {
             id: MonitorId(id),
             x: 0,
@@ -690,7 +754,7 @@ mod tests {
             "one line, not the whole monitor"
         );
         assert!(x.abs_diff((1920 - width) / 2) <= 1, "centred across");
-        assert_eq!(frame.scale, 1);
+        assert_eq!(frame.scale, Scale::whole(1));
         assert_eq!((frame.image.width, frame.image.height), (width, height));
     }
 
@@ -699,9 +763,23 @@ mod tests {
         let mut core = Core::new(System::Kde);
         core.handle(Event::MonitorsChanged(vec![monitor(1, 1920, 1080, 2)]));
         let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(frame.scale, 2);
+        assert_eq!(frame.scale, Scale::whole(2));
         assert_eq!(frame.image.width, frame.rect.width * 2);
         assert_eq!(frame.image.height, frame.rect.height * 2);
+    }
+
+    #[test]
+    fn a_fractional_scale_gets_a_buffer_that_covers_the_rect() {
+        // 150 %, a 1920×1080 screen.
+        let scale = Scale::from_dpi(144);
+        let mut core = Core::new(System::Windows);
+        core.handle(Event::MonitorsChanged(vec![scaled_monitor(
+            1, 1280, 720, scale,
+        )]));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(frame.scale, scale);
+        assert_eq!(frame.image.width, (frame.rect.width * 3).div_ceil(2));
+        assert_eq!(frame.image.height, (frame.rect.height * 3).div_ceil(2));
     }
 
     #[test]
@@ -1271,6 +1349,106 @@ sections:
         assert_eq!(showing(&mut core, Event::PeekPressed), KDE_SYSTEM_TEXT);
     }
 
+    const WINDOWS_SYSTEM: &str = "format: 1
+name: Windows 11
+system: windows
+sections:
+  - name: Windows
+    shortcuts:
+      - {keys: Win+Up, title: Maximize}
+";
+
+    const WINDOWS_SYSTEM_TEXT: &str = "Windows 11\n\nWindows\n  Win+Up — Maximize";
+
+    fn windows_window(exe: &str, aumid: &str, class: &str, title: &str) -> ActiveWindow {
+        let mut window = konsole(title);
+        window.keys = AppKeys::Windows {
+            exe: exe.into(),
+            aumid: aumid.into(),
+            window_class: class.into(),
+        };
+        window
+    }
+
+    /// What the Peek key shows on Windows over `window`, with `files` and the
+    /// System cheat sheet for Windows.
+    fn peek_on_windows(files: &[(&str, &str)], window: ActiveWindow) -> String {
+        let mut core = Core::new(System::Windows);
+        core.handle(Event::MonitorsChanged(vec![monitor(7, 1920, 1080, 1)]));
+        let files = [files, &[("windows.yaml", WINDOWS_SYSTEM)]].concat();
+        core.handle(Event::CheatSheetsLoaded(library(&files)));
+        core.handle(Event::AppChanged(Some(window)));
+        showing(&mut core, Event::PeekPressed)
+    }
+
+    #[test]
+    fn on_windows_the_exe_matches_ignoring_case() {
+        assert_eq!(
+            peek_on_windows(
+                &[("code.yaml", VS_CODE)],
+                windows_window("code.EXE", "", "Chrome_WidgetWin_1", "main.rs")
+            ),
+            "Visual Studio Code\n\nGeneral\n  Ctrl+Shift+P — Command palette\n  Win+Alt+X — Windows only\n\nEditing\n  Shift+Alt+F — Format document"
+        );
+    }
+
+    #[test]
+    fn on_windows_the_aumid_matches_ignoring_case_and_title_narrows_it() {
+        let sheet = |name: &str, title: &str| {
+            format!(
+                "format: 1\nname: {name}\nmatch:\n  windows:\n    aumid: [Chrome._crx_abc]\n{title}sections:\n  - name: S\n    shortcuts:\n      - {{keys: A, title: B}}\n"
+            )
+        };
+        let (any, inbox) = (sheet("Any", ""), sheet("Inbox", "    title: [inbox]\n"));
+        let files = [("a.yaml", any.as_str()), ("b.yaml", inbox.as_str())];
+        let peek = |title| {
+            peek_on_windows(
+                &files,
+                windows_window("chrome.exe", "chrome._CRX_abc", "Chrome_WidgetWin_1", title),
+            )
+        };
+        assert_eq!(peek("News"), "Any\n\nS\n  A — B");
+        assert_eq!(peek("Inbox (3)"), "Inbox\n\nS\n  A — B");
+    }
+
+    #[test]
+    fn on_windows_the_app_id_is_the_exe_the_aumid_and_the_title() {
+        assert_eq!(
+            peek_on_windows(
+                &[],
+                windows_window("notepad.exe", "", "Notepad", "Untitled")
+            ),
+            format!("No cheat sheet for notepad.exe · — · Untitled\n\n{WINDOWS_SYSTEM_TEXT}")
+        );
+    }
+
+    #[test]
+    fn the_windows_shell_is_not_an_app_but_file_explorer_is() {
+        for (exe, class) in [
+            ("explorer.exe", "Progman"),
+            ("explorer.exe", "WorkerW"),
+            ("Explorer.EXE", "Shell_TrayWnd"),
+            ("explorer.exe", "Shell_SecondaryTrayWnd"),
+            ("StartMenuExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+            ("SearchHost.exe", "Windows.UI.Core.CoreWindow"),
+            ("ShellExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+            ("ShellHost.exe", "ControlCenterWindow"),
+        ] {
+            assert_eq!(
+                peek_on_windows(&[], windows_window(exe, "", class, "x")),
+                WINDOWS_SYSTEM_TEXT,
+                "{exe} {class}"
+            );
+        }
+        assert_eq!(
+            peek_on_windows(
+                &[],
+                windows_window("explorer.exe", "", "CabinetWClass", "Downloads")
+            ),
+            format!("No cheat sheet for explorer.exe · — · Downloads\n\n{WINDOWS_SYSTEM_TEXT}")
+        );
+    }
+
     #[test]
     fn on_the_desktop_and_the_panel_the_system_cheat_sheet_is_shown_without_the_app_id() {
         let mut core = core_with(
@@ -1409,29 +1587,31 @@ sections:
     }
 
     #[test]
-    fn the_kde_system_cheat_sheet_has_highlights_and_fits_a_full_hd_screen() {
-        let base = Settings::default().font_size as f32;
-        let mut core = Core::new(System::Kde);
-        core.handle(Event::CheatSheetsLoaded(library(&SYSTEM_CHEAT_SHEETS)));
-        core.handle(Event::SystemPeekPressed);
-        let content = core.content().clone();
-        assert_eq!(content.error, None);
+    fn the_system_cheat_sheets_have_highlights_and_fit_a_full_hd_screen() {
+        for system in [System::Kde, System::Windows] {
+            let base = Settings::default().font_size as f32;
+            let mut core = Core::new(system);
+            core.handle(Event::CheatSheetsLoaded(library(&SYSTEM_CHEAT_SHEETS)));
+            core.handle(Event::SystemPeekPressed);
+            let content = core.content().clone();
+            assert_eq!(content.error, None);
 
-        let layout = layout::layout(&content, 1920, 1080, base, &mut Renderer::new());
+            let layout = layout::layout(&content, 1920, 1080, base, &mut Renderer::new());
 
-        let shortcuts: Vec<_> = content.sections.iter().flat_map(|s| &s.shortcuts).collect();
-        let highlights: Vec<_> = shortcuts.iter().filter(|s| s.highlight).collect();
-        assert!(highlights.len() > 1, "{highlights:?}");
-        for shortcut in &highlights {
-            assert!(shortcut.description.is_some(), "{shortcut:?}");
-            let title = layout.runs.iter().find(|r| r.text == shortcut.title);
-            assert_eq!(title.map(|r| r.size), Some(2.0 * base), "{shortcut:?}");
-        }
-        for shortcut in shortcuts {
-            assert!(
-                layout.runs.iter().any(|r| r.text == shortcut.title),
-                "left out: {shortcut:?}"
-            );
+            let shortcuts: Vec<_> = content.sections.iter().flat_map(|s| &s.shortcuts).collect();
+            let highlights: Vec<_> = shortcuts.iter().filter(|s| s.highlight).collect();
+            assert!(highlights.len() > 1, "{highlights:?}");
+            for shortcut in &highlights {
+                assert!(shortcut.description.is_some(), "{shortcut:?}");
+                let title = layout.runs.iter().find(|r| r.text == shortcut.title);
+                assert_eq!(title.map(|r| r.size), Some(2.0 * base), "{shortcut:?}");
+            }
+            for shortcut in shortcuts {
+                assert!(
+                    layout.runs.iter().any(|r| r.text == shortcut.title),
+                    "left out: {shortcut:?}"
+                );
+            }
         }
     }
 
@@ -1726,6 +1906,36 @@ sections:
         shown(core.handle(Event::PeekPressed));
         assert_eq!(core.handle(Event::ScreenLocked), Some(Command::Hide));
         assert_eq!(core.handle(Event::PeekReleased), None);
+    }
+
+    #[test]
+    fn losing_the_keys_hides_a_held_overlay_and_forgets_the_key() {
+        let mut core = core_with_monitor();
+        shown(core.handle(Event::PeekPressed));
+        assert_eq!(core.handle(Event::PeekKeysLost), Some(Command::Hide));
+        assert_eq!(core.handle(Event::PeekKeysLost), None);
+        shown(core.handle(Event::PeekPressed));
+    }
+
+    #[test]
+    fn losing_the_keys_soon_after_the_press_is_not_a_tap() {
+        let (mut core, start) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, start));
+        assert_eq!(
+            core.handle_at(Event::PeekKeysLost, start + ms(100)),
+            Some(Command::Hide)
+        );
+    }
+
+    #[test]
+    fn losing_the_keys_leaves_the_overlay_toggled_on() {
+        let (mut core, start) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, start));
+        assert_eq!(core.handle_at(Event::PeekReleased, start + ms(100)), None);
+        assert_eq!(core.handle(Event::PeekKeysLost), None);
+        // The next press toggles it off, so it was still on.
+        assert_eq!(core.handle(Event::PeekPressed), None);
+        assert_eq!(core.handle(Event::PeekReleased), Some(Command::Hide));
     }
 
     #[test]
