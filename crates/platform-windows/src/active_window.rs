@@ -34,6 +34,9 @@ thread_local! {
     /// Whether a message is posted and not handled yet: dragging a window makes
     /// many events, one message is enough for all.
     static POSTED: Cell<bool> = const { Cell::new(false) };
+    /// The window the last event named as the active one, until it is read. The
+    /// event may come some milliseconds before `GetForegroundWindow` agrees.
+    static ACTIVATED: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
 /// Stands for the windows of all processes in [`watch_events`].
@@ -74,7 +77,10 @@ impl ActiveWindowWatch {
     pub fn read(&mut self, screens: &[Screen]) -> Option<ActiveWindow> {
         // Before reading, so that a later change posts a new message.
         POSTED.set(false);
-        let window = unsafe { GetForegroundWindow() };
+        let window = ACTIVATED
+            .take()
+            .filter(|&window| unsafe { IsWindow(window) } != 0)
+            .unwrap_or_else(|| unsafe { GetForegroundWindow() });
         if window.is_null() {
             return None;
         }
@@ -143,12 +149,15 @@ unsafe extern "system" fn on_event(
     _: u32,
 ) {
     // Buttons, carets and other windows have names and positions too.
-    let active = || window == unsafe { GetForegroundWindow() };
-    if object != OBJID_WINDOW
-        || child != CHILDID_SELF as i32
-        || !(event == EVENT_SYSTEM_FOREGROUND || active())
-        || POSTED.get()
-    {
+    if object != OBJID_WINDOW || child != CHILDID_SELF as i32 {
+        return;
+    }
+    if event == EVENT_SYSTEM_FOREGROUND {
+        ACTIVATED.set(Some(window));
+    } else if window != unsafe { GetForegroundWindow() } {
+        return;
+    }
+    if POSTED.get() {
         return;
     }
     if let Some(Target { window, message }) = TARGET.get() {

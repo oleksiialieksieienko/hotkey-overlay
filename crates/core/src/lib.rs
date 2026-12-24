@@ -100,12 +100,13 @@ pub enum AppKeys {
     },
 }
 
-/// Windows programs that are nothing but parts of the shell: Start, search and
-/// the notification centre.
-const WINDOWS_SHELL_EXES: [&str; 3] = [
+/// Windows programs that are nothing but parts of the shell: Start, search, the
+/// notification centre and the quick settings.
+const WINDOWS_SHELL_EXES: [&str; 4] = [
     "StartMenuExperienceHost.exe",
     "SearchHost.exe",
     "ShellExperienceHost.exe",
+    "ShellHost.exe",
 ];
 
 /// Classes of the `explorer.exe` windows that are the desktop and the taskbars.
@@ -1396,6 +1397,7 @@ sections:
             ("StartMenuExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
             ("SearchHost.exe", "Windows.UI.Core.CoreWindow"),
             ("ShellExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+            ("ShellHost.exe", "ControlCenterWindow"),
         ] {
             assert_eq!(
                 peek_on_windows(&[], windows_window(exe, "", class, "x")),
