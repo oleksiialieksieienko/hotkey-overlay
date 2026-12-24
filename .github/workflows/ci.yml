@@ -1,5 +1,5 @@
 # Checks for dev and for the pull request dev → main. release.yml runs the same
-# jobs and publishes the binary that `build` uploads.
+# jobs and publishes the files that `build` and `windows` upload.
 name: CI
 
 on:
@@ -24,6 +24,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: shellcheck install.sh
+      # Windows comes with PowerShell 5.1; newer syntax fails there.
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $rules = @{ PSUseCompatibleSyntax = @{ Enable = $true; TargetVersions = @('5.1', '7.0') } }
+          Invoke-ScriptAnalyzer -Path install.ps1 -Settings @{ Rules = $rules } -EnableExit
 
   # The Windows code is compiled only here: the other jobs build for Linux.
   windows:
@@ -33,7 +39,20 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy --target x86_64-pc-windows-gnu && rustup default stable
       - run: sudo apt-get update && sudo apt-get install --yes gcc-mingw-w64-x86-64
       - run: cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu --locked -- -D warnings
-      - run: cargo build --target x86_64-pc-windows-gnu --locked
+      - run: cargo build --release --target x86_64-pc-windows-gnu --locked
+      - name: Collect the release files
+        run: |
+          mkdir dist
+          cp target/x86_64-pc-windows-gnu/release/hotkey-overlay.exe dist/hotkey-overlay-windows-x86_64.exe
+          cp install.ps1 dist/
+          cd dist
+          sha256sum hotkey-overlay-windows-x86_64.exe > hotkey-overlay-windows-x86_64.exe.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
 
   # Built on the oldest Ubuntu runner: the binary needs the glibc it was linked
   # against, or a newer one.
@@ -53,7 +72,7 @@ jobs:
           ./hotkey-overlay-linux-x86_64 --version
       - uses: actions/upload-artifact@v7
         with:
-          name: release-files
+          name: release-files-linux
           path: dist/
           if-no-files-found: error
           retention-days: 7

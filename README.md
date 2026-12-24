@@ -10,7 +10,7 @@ Cheat sheets are YAML files: [ask your AI agent](#ask-your-ai-agent) for one, or
 Hotkey Overlay runs on:
 
 - KDE Plasma 6.8 or later on Wayland, with xdg-desktop-portal 1.21 or later: [install](#install-on-kde-plasma);
-- Windows 11: [install](#install-on-windows). There is no download yet; you build the program on Linux.
+- Windows 11: [install](#install-on-windows).
 
 ## Install on KDE Plasma
 
@@ -67,7 +67,63 @@ If `~/.local/bin` is not in your `PATH`, write `~/.local/bin/hotkey-overlay` ins
 
 ## Install on Windows
 
-You build the program on Linux and copy one file to the Windows computer. Administrator rights are not needed.
+In PowerShell, on x86_64:
+
+```powershell
+irm https://github.com/oleksiialieksieienko/hotkey-overlay/releases/latest/download/install.ps1 | iex
+```
+
+[The script](install.ps1) downloads the latest release to a temporary folder, checks it, runs its `install` command and removes the temporary folder. Administrator rights are not needed.
+
+The program starts at once and from now on every time you sign in. To stop that, turn it off in Settings → Apps → Startup. Now hold Shift+ScrollLock to see the System cheat sheet.
+
+`install` writes:
+
+| Path | What |
+|---|---|
+| `%LOCALAPPDATA%\Programs\HotkeyOverlay\hotkey-overlay.exe` | the program |
+| `HotkeyOverlay` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | the start when you sign in |
+| `%APPDATA%\HotkeyOverlay\` | the [configuration folder](#configuration-folder) |
+
+### Without the script
+
+Download `hotkey-overlay-windows-x86_64.exe` from the [latest release](https://github.com/oleksiialieksieienko/hotkey-overlay/releases/latest) and run its `install` in a terminal in the folder with the file:
+
+```bat
+.\hotkey-overlay-windows-x86_64.exe install
+```
+
+The terminal may show its prompt before the output; that is normal. `install` removes the mark that Windows put on the downloaded file from the installed copy; otherwise Windows would ask for a confirmation at every start.
+
+### If Windows blocks the program
+
+The file is not signed, and it listens to the keyboard to notice the Peek key. Microsoft Defender has taken a build of it for a trojan (`Trojan:Win32/Bearfoos.B!ml`, a guess of its machine learning) and removed the installed copy. The script does not work around this. If that happens to a file that you built yourself, you can allow it in Windows Security → Virus & threat protection → Protection history, and run `install` again.
+
+### If it does not start when you sign in
+
+The policy of a company can turn off the `Run` key. Then make a shortcut in the Startup folder: press Win+R, enter `shell:startup`, and in the folder that opens choose New → Shortcut with this location:
+
+```
+%LOCALAPPDATA%\Programs\HotkeyOverlay\hotkey-overlay.exe
+```
+
+### Update and other commands on Windows
+
+To update, run the same command as for the installation: it replaces the running copy and keeps your Settings and Cheat sheets. Files in `cheat-sheets\` are never changed, so a newer System cheat sheet does not arrive by itself; copy [system-windows.yaml](cheat-sheets/system-windows.yaml) there to take it.
+
+The program is not in `PATH`. In Command Prompt:
+
+```bat
+"%LOCALAPPDATA%\Programs\HotkeyOverlay\hotkey-overlay.exe" quit
+```
+
+- `quit` stops the program until you sign in again. To start it sooner, run the same file without a command, for example with Win+R.
+- `uninstall` stops the program and removes it and its start when you sign in. The configuration folder stays; delete it yourself if you do not need it.
+- `check` and `--version` work as [on KDE Plasma](#other-commands). `apps` does not work on Windows yet: to see an App id, hold the Peek key in the App.
+
+### Build it yourself for Windows
+
+You build the program on Linux and copy one file to the Windows computer.
 
 1. On Linux, install a recent stable [Rust](https://rustup.rs) toolchain and the MinGW-w64 compiler (`mingw-w64-gcc` on Arch Linux, `gcc-mingw-w64-x86-64` on Ubuntu). In the folder of this repository:
 
@@ -82,44 +138,6 @@ You build the program on Linux and copy one file to the Windows computer. Admini
    ```bat
    .\hotkey-overlay.exe install
    ```
-
-The terminal may show its prompt before the output; that is normal. The program starts at once and from now on every time you sign in. To stop that, turn it off in Settings → Apps → Startup. Now hold Shift+ScrollLock to see the System cheat sheet.
-
-`install` writes:
-
-| Path | What |
-|---|---|
-| `%LOCALAPPDATA%\Programs\HotkeyOverlay\hotkey-overlay.exe` | the program |
-| `HotkeyOverlay` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | the start when you sign in |
-| `%APPDATA%\HotkeyOverlay\` | the [configuration folder](#configuration-folder) |
-
-If the file came from the internet, `install` removes the mark that Windows put on it from the installed copy; otherwise Windows would ask for a confirmation at every start.
-
-### If Windows blocks the program
-
-The file is not signed, and it listens to the keyboard to notice the Peek key. Microsoft Defender has taken a build of it for a trojan (`Trojan:Win32/Bearfoos.B!ml`, a guess of its machine learning) and removed the installed copy. If that happens to a file that you built yourself, you can allow it in Windows Security → Virus & threat protection → Protection history, and run `install` again.
-
-### If it does not start when you sign in
-
-The policy of a company can turn off the `Run` key. Then make a shortcut in the Startup folder: press Win+R, enter `shell:startup`, and in the folder that opens choose New → Shortcut with this location:
-
-```
-%LOCALAPPDATA%\Programs\HotkeyOverlay\hotkey-overlay.exe
-```
-
-### Update and other commands on Windows
-
-To update, build the new version and run its `install`: it replaces the running copy and keeps your Settings and Cheat sheets. Files in `cheat-sheets\` are never changed, so a newer System cheat sheet does not arrive by itself; copy [system-windows.yaml](cheat-sheets/system-windows.yaml) there to take it.
-
-The program is not in `PATH`. In Command Prompt:
-
-```bat
-"%LOCALAPPDATA%\Programs\HotkeyOverlay\hotkey-overlay.exe" quit
-```
-
-- `quit` stops the program until you sign in again. To start it sooner, run the same file without a command, for example with Win+R.
-- `uninstall` stops the program and removes it and its start when you sign in. The configuration folder stays; delete it yourself if you do not need it.
-- `check` and `--version` work as [on KDE Plasma](#other-commands). `apps` does not work on Windows yet: to see an App id, hold the Peek key in the App.
 
 ## Keys
 
@@ -284,7 +302,7 @@ On Windows, it is in `%LOCALAPPDATA%\HotkeyOverlay\log.txt`, and the one of the 
 
 ## Development
 
-- Work goes to `dev`. CI checks every push: formatting, Clippy, tests and the release build.
+- Work goes to `dev`. CI checks every push: formatting, Clippy, tests, the install scripts and the release builds for Linux and Windows.
 - Try the Overlay by hand from a local build before a release: CI cannot.
 - To release, raise `version` in `Cargo.toml` on `dev` and open a pull request from `dev` to `main`. Merge it with a merge commit: CI then tags the version and publishes it as a GitHub release.
 
