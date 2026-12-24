@@ -5,19 +5,26 @@ use std::cell::Cell;
 use std::ptr;
 
 use hotkey_overlay_core::{ActiveWindow, AppKeys, WindowGeometry};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE, HWND, RECT,
+};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
-use crate::monitors::{self, Screen};
-use crate::{Error, aumid, last_error};
+use crate::screen::Screen;
+use crate::{Error, aumid, last_error, monitors};
 
 /// The process that draws the frames of UWP apps; the app itself is another one.
 const UWP_FRAME_HOST: &str = "ApplicationFrameHost.exe";
@@ -49,6 +56,8 @@ pub struct ActiveWindowWatch {
     /// move, as the pointer is an object with a position too.
     /// Wine takes such a hook but gives it no events.
     followed: Option<(u32, HWINEVENTHOOK)>,
+    /// The window read last and whether it is an elevated one.
+    last: Option<(HWND, bool)>,
 }
 
 impl ActiveWindowWatch {
@@ -70,7 +79,10 @@ impl ActiveWindowWatch {
         {
             return Err(last_error("Cannot watch the active window"));
         }
-        Ok(Self { followed: None })
+        Ok(Self {
+            followed: None,
+            last: None,
+        })
     }
 
     /// The active window now, on one of `screens`; `None` if there is none.
@@ -82,7 +94,11 @@ impl ActiveWindowWatch {
             .filter(|&window| unsafe { IsWindow(window) } != 0)
             .unwrap_or_else(|| unsafe { GetForegroundWindow() });
         if window.is_null() {
+            self.last = None;
             return None;
+        }
+        if self.last.is_none_or(|(last, _)| last != window) {
+            self.last = Some((window, is_elevated(window)));
         }
         self.follow(window);
         Some(ActiveWindow {
@@ -90,6 +106,13 @@ impl ActiveWindowWatch {
             title: title(window),
             geometry: geometry(window, screens),
         })
+    }
+
+    /// Whether the window read last runs with more rights than this program, as
+    /// one started by an administrator does. Windows keeps what is typed in it
+    /// from the keyboard hook.
+    pub fn is_elevated(&self) -> bool {
+        self.last.is_some_and(|(_, elevated)| elevated)
     }
 
     /// Watches the title and position of `window` instead of the previous one's.
@@ -204,6 +227,52 @@ fn keys(window: HWND) -> AppKeys {
         exe: exe.unwrap_or_default(),
         aumid: aumid.unwrap_or_default(),
         window_class: class(window),
+    }
+}
+
+/// Whether the process of `window` runs at a higher integrity level than this one.
+fn is_elevated(window: HWND) -> bool {
+    let own = integrity_level(unsafe { GetCurrentProcess() });
+    let Some(process) = Process::of(window) else {
+        // Denied for a process of another account; other errors mean it is gone.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    };
+    match (integrity_level(process.handle), own) {
+        (Some(level), Some(own)) => level > own,
+        // Windows does not let a process ask about one with more rights.
+        (None, Some(_)) => true,
+        (_, None) => false,
+    }
+}
+
+/// The integrity level of `process`: the more rights, the higher.
+fn integrity_level(process: HANDLE) -> Option<u32> {
+    let mut token = ptr::null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    // The label and, after it, the security identifier it points to: at most 68
+    // bytes. Of `u64`, to be aligned for the pointer.
+    let mut buffer = [0u64; 16];
+    let mut length = 0;
+    let found = unsafe {
+        GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            &mut length,
+        )
+    };
+    unsafe { CloseHandle(token) };
+    if found == 0 {
+        return None;
+    }
+    // Windows filled the buffer; the level is the last part of the identifier.
+    unsafe {
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let parts = *GetSidSubAuthorityCount(sid);
+        Some(*GetSidSubAuthority(sid, u32::from(parts) - 1))
     }
 }
 

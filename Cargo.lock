@@ -569,6 +569,7 @@ version = "0.2.0"
 dependencies = [
  "hotkey-overlay-core",
  "log",
+ "notify",
  "tempfile",
  "windows-sys 0.101.0",
 ]

@@ -186,7 +186,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     return hotkey_overlay_platform_kde::run(core, config);
     #[cfg(windows)]
-    return hotkey_overlay_platform_windows::run(core, keys);
+    return hotkey_overlay_platform_windows::run(core, config, keys);
 }
 
 /// Prints the problems in the configuration folder, one per line, or how many

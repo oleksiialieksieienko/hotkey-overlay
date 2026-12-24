@@ -1,6 +1,8 @@
 //! Which key presses are the Peek key and the System peek key. Knows nothing
 //! about the hook that reports them, so it is tested on any system.
 
+use std::time::{Duration, Instant};
+
 use hotkey_overlay_core::{Event, Key, KeyCombination, Modifiers, WindowsKeys};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -14,6 +16,13 @@ pub struct Stroke {
     pub extended: bool,
     pub down: bool,
 }
+
+/// After a key was lost, how long after its last stroke another one is still
+/// its repeat: in the keyboard settings the first repeat comes after a second
+/// at most. A later one is a new press, as the release may have gone unseen.
+/// FilterKeys can repeat slower; then a lost key still held shows the Overlay
+/// again.
+const LONGEST_REPEAT: Duration = Duration::from_millis(1100);
 
 /// The scan code ScrollLock and Pause share while Ctrl is held; Pause is then
 /// the extended one.
@@ -39,13 +48,15 @@ impl Stroke {
     }
 }
 
-/// A Peek key or the System peek key going down or up.
+/// A Peek key or the System peek key going down or up, or both being lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeekEvent {
     PeekPressed,
     PeekReleased,
     SystemPeekPressed,
     SystemPeekReleased,
+    /// The keys held are forgotten: their release may never be seen.
+    Lost,
 }
 
 impl From<PeekEvent> for Event {
@@ -55,6 +66,7 @@ impl From<PeekEvent> for Event {
             PeekEvent::PeekReleased => Event::PeekReleased,
             PeekEvent::SystemPeekPressed => Event::SystemPeekPressed,
             PeekEvent::SystemPeekReleased => Event::SystemPeekReleased,
+            PeekEvent::Lost => Event::PeekKeysLost,
         }
     }
 }
@@ -71,9 +83,21 @@ pub enum Reaction {
 /// Tells the Peek key and the System peek key from all other keys.
 pub struct PeekKeys {
     keys: WindowsKeys,
-    /// The main keys of the two combinations that are held down: which key the
-    /// press was, or `None` when it went to the App.
-    held: Vec<(Stroke, Option<PeekKey>)>,
+    /// The main keys of the two combinations that are held down.
+    held: Vec<Held>,
+    /// Whether the last stroke was a repeat of a Peek key.
+    repeating: bool,
+}
+
+/// A main key held down.
+struct Held {
+    stroke: Stroke,
+    /// Which key the press was, or `None` when it went to the App.
+    key: Option<PeekKey>,
+    /// When it last went down, repeats included.
+    seen: Instant,
+    /// Whether it was forgotten, so that its release is not an event any more.
+    lost: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,29 +127,81 @@ impl PeekKeys {
         Self {
             keys,
             held: Vec::new(),
+            repeating: false,
         }
     }
 
-    /// Takes in one key going down or up. `modifiers` gives the modifiers held
+    /// Listens to `keys` from now on. A key held down is still released as what
+    /// it was pressed as.
+    pub fn set_keys(&mut self, keys: WindowsKeys) {
+        self.keys = keys;
+    }
+
+    /// Forgets the keys held down, whose release may go unseen. While they do
+    /// stay down, their repeats are not new presses.
+    pub fn forget_held(&mut self) {
+        for held in &mut self.held {
+            held.lost = true;
+        }
+        self.repeating = false;
+    }
+
+    /// Whether a Peek key is held and was repeating at the last stroke. Then
+    /// repeats that stop without a release mean that the release was missed.
+    /// Any other key stops the repeats too, so after one this is `false`; so it
+    /// is with a keyboard that does not repeat.
+    pub fn expects_repeat(&self) -> bool {
+        self.repeating
+    }
+
+    /// Takes in one key going down or up `at` that time. `modifiers` gives the modifiers held
     /// at this moment; it is asked only when they matter.
-    pub fn react(&mut self, stroke: Stroke, modifiers: impl FnOnce() -> Modifiers) -> Reaction {
+    pub fn react(
+        &mut self,
+        stroke: Stroke,
+        at: Instant,
+        modifiers: impl FnOnce() -> Modifiers,
+    ) -> Reaction {
+        self.repeating = false;
+        if stroke.down {
+            self.held.retain(|held| {
+                let released_unseen = held.lost
+                    && held.stroke.same_key(&stroke)
+                    && at.saturating_duration_since(held.seen) > LONGEST_REPEAT;
+                !released_unseen
+            });
+        }
         let vk = stroke.key();
         let held = self
             .held
             .iter()
-            .position(|(held, _)| held.same_key(&stroke));
+            .position(|held| held.stroke.same_key(&stroke));
         let event = match (held, stroke.down) {
             // A key repeat goes where the press went.
             (Some(index), true) => {
-                return match self.held[index].1 {
-                    Some(_) => Reaction::Swallow(None),
-                    None => Reaction::Pass,
-                };
+                let held = &mut self.held[index];
+                held.seen = at;
+                if held.key.is_none() {
+                    return Reaction::Pass;
+                }
+                self.repeating = !held.lost;
+                return Reaction::Swallow(None);
             }
-            (Some(index), false) => self.held.remove(index).1.map(PeekKey::released),
+            (Some(index), false) => {
+                let held = self.held.remove(index);
+                if held.lost && held.key.is_some() {
+                    return Reaction::Swallow(None);
+                }
+                held.key.map(PeekKey::released)
+            }
             (None, true) if self.is_main_key(vk) => {
                 let key = self.matching(vk, modifiers());
-                self.held.push((stroke, key));
+                self.held.push(Held {
+                    stroke,
+                    key,
+                    seen: at,
+                    lost: false,
+                });
                 key.map(PeekKey::pressed)
             }
             (None, _) => None,
@@ -194,14 +270,19 @@ mod tests {
     use Reaction::{Pass, Swallow};
 
     /// The keyboard, as the hook sees it: modifiers are written as in Settings.
-    struct Keyboard(PeekKeys);
+    struct Keyboard(PeekKeys, Instant);
 
     impl Keyboard {
         fn new(peek_key: &str, system_peek_key: &str) -> Self {
-            Self(PeekKeys::new(WindowsKeys {
-                peek_key: peek_key.parse().unwrap(),
-                system_peek_key: system_peek_key.parse().unwrap(),
-            }))
+            Self(
+                PeekKeys::new(windows_keys(peek_key, system_peek_key)),
+                Instant::now(),
+            )
+        }
+
+        /// Lets `ms` milliseconds pass.
+        fn wait(&mut self, ms: u64) {
+            self.1 += Duration::from_millis(ms);
         }
 
         fn stroke(&mut self, held: &str, vk: VIRTUAL_KEY, down: bool) -> Reaction {
@@ -211,7 +292,7 @@ mod tests {
                 extended: false,
                 down,
             };
-            self.0.react(stroke, || modifiers(held))
+            self.0.react(stroke, self.1, || modifiers(held))
         }
 
         fn down(&mut self, held: &str, vk: VIRTUAL_KEY) -> Reaction {
@@ -220,6 +301,13 @@ mod tests {
 
         fn up(&mut self, held: &str, vk: VIRTUAL_KEY) -> Reaction {
             self.stroke(held, vk, false)
+        }
+    }
+
+    fn windows_keys(peek_key: &str, system_peek_key: &str) -> WindowsKeys {
+        WindowsKeys {
+            peek_key: peek_key.parse().unwrap(),
+            system_peek_key: system_peek_key.parse().unwrap(),
         }
     }
 
@@ -294,12 +382,15 @@ mod tests {
         let mut keyboard = Keyboard::new("ScrollLock", "Ctrl+Pause");
         keyboard.down("", VK_SCROLL);
         assert_eq!(
-            keyboard.0.react(ctrl_break(false, false), ctrl),
+            keyboard.0.react(ctrl_break(false, false), keyboard.1, ctrl),
             Swallow(Some(PeekReleased))
         );
-        assert_eq!(keyboard.0.react(ctrl_break(false, true), ctrl), Pass);
         assert_eq!(
-            keyboard.0.react(ctrl_break(true, true), ctrl),
+            keyboard.0.react(ctrl_break(false, true), keyboard.1, ctrl),
+            Pass
+        );
+        assert_eq!(
+            keyboard.0.react(ctrl_break(true, true), keyboard.1, ctrl),
             Swallow(Some(SystemPeekPressed))
         );
     }
@@ -329,14 +420,87 @@ mod tests {
         assert_eq!(
             keyboard
                 .0
-                .react(numpad(VK_INSERT, true), Modifiers::default),
+                .react(numpad(VK_INSERT, true), keyboard.1, Modifiers::default),
             Swallow(Some(PeekPressed))
         );
         assert_eq!(
             keyboard
                 .0
-                .react(numpad(VK_NUMPAD0, false), Modifiers::default),
+                .react(numpad(VK_NUMPAD0, false), keyboard.1, Modifiers::default),
             Swallow(Some(PeekReleased))
         );
+    }
+
+    /// The release came while the screen was locked, or went to an elevated window.
+    #[test]
+    fn after_the_keys_are_forgotten_a_later_press_is_a_new_one() {
+        let mut keyboard = Keyboard::new("F9", "Shift+F9");
+        keyboard.down("", VK_F9);
+        keyboard.0.forget_held();
+        keyboard.wait(1200);
+        assert_eq!(keyboard.down("", VK_F9), Swallow(Some(PeekPressed)));
+        assert_eq!(keyboard.up("", VK_F9), Swallow(Some(PeekReleased)));
+    }
+
+    #[test]
+    fn repeats_of_a_forgotten_key_do_not_press_it_again() {
+        let mut keyboard = Keyboard::new("F9", "Shift+F9");
+        keyboard.down("", VK_F9);
+        keyboard.0.forget_held();
+        for _ in 0..3 {
+            keyboard.wait(1000);
+            assert_eq!(keyboard.down("", VK_F9), Swallow(None));
+        }
+        assert_eq!(keyboard.up("", VK_F9), Swallow(None), "already forgotten");
+        assert_eq!(keyboard.down("", VK_F9), Swallow(Some(PeekPressed)));
+    }
+
+    #[test]
+    fn a_forgotten_press_the_app_got_does_not_hide_a_later_one() {
+        let mut keyboard = Keyboard::new("F9", "Shift+F9");
+        assert_eq!(keyboard.down("Alt", VK_F9), Pass);
+        keyboard.0.forget_held();
+        keyboard.wait(1200);
+        assert_eq!(keyboard.down("", VK_F9), Swallow(Some(PeekPressed)));
+    }
+
+    #[test]
+    fn a_repeat_is_expected_only_right_after_another_repeat() {
+        let mut keyboard = Keyboard::new("F9", "Shift+F9");
+        keyboard.down("", VK_F9);
+        assert!(!keyboard.0.expects_repeat(), "the keyboard may not repeat");
+        keyboard.down("", VK_F9);
+        assert!(keyboard.0.expects_repeat());
+        keyboard.down("", VK_A);
+        assert!(!keyboard.0.expects_repeat(), "now A repeats");
+        keyboard.down("", VK_F9);
+        keyboard.up("", VK_F9);
+        assert!(!keyboard.0.expects_repeat());
+    }
+
+    #[test]
+    fn a_repeat_of_a_key_the_app_got_or_a_forgotten_one_is_not_expected() {
+        let mut keyboard = Keyboard::new("F9", "Shift+F9");
+        keyboard.down("Alt", VK_F9);
+        keyboard.down("Alt", VK_F9);
+        assert!(!keyboard.0.expects_repeat());
+        keyboard.up("", VK_F9);
+
+        keyboard.down("", VK_F9);
+        keyboard.down("", VK_F9);
+        keyboard.0.forget_held();
+        assert!(!keyboard.0.expects_repeat());
+        keyboard.down("", VK_F9);
+        assert!(!keyboard.0.expects_repeat());
+    }
+
+    #[test]
+    fn new_keys_apply_at_once_and_the_old_one_held_is_still_released() {
+        let mut keyboard = Keyboard::new("F9", "Shift+F9");
+        keyboard.down("", VK_F9);
+        keyboard.0.set_keys(windows_keys("F10", "Shift+F10"));
+        assert_eq!(keyboard.up("", VK_F9), Swallow(Some(PeekReleased)));
+        assert_eq!(keyboard.down("", VK_F9), Pass);
+        assert_eq!(keyboard.down("", VK_F10), Swallow(Some(PeekPressed)));
     }
 }

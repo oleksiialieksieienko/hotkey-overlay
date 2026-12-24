@@ -1,7 +1,7 @@
 //! Platform-independent core of Hotkey Overlay.
 //!
 //! The core is a state machine. A platform backend feeds it [`Event`]s (Peek key
-//! pressed or released, the screen locked, the list of monitors, the active
+//! pressed, released or lost, the screen locked, the list of monitors, the active
 //! App, the Cheat sheets and the Settings read from files) and carries out the
 //! [`Command`] it returns: show a ready RGBA buffer on monitor M in rectangle
 //! R, or hide it.
@@ -15,6 +15,7 @@ mod layout;
 mod library;
 mod placement;
 mod render;
+mod scale;
 #[cfg(test)]
 mod schema_files;
 mod settings;
@@ -30,6 +31,7 @@ pub use config::ConfigFolder;
 pub use layout::{Content, Palette, Rgb, SectionView, ShortcutView};
 pub use library::{Found, Library, LoadError, error_line};
 pub use render::{Image, Renderer};
+pub use scale::Scale;
 pub use settings::{
     Key, KeyCombination, LoadedSettings, Modifiers, Settings, WindowsKeys, load_settings,
     parse_settings,
@@ -68,8 +70,7 @@ pub struct Monitor {
     pub width: u32,
     /// Logical height in pixels.
     pub height: u32,
-    /// Integer scale: physical pixels per logical pixel.
-    pub scale: u32,
+    pub scale: Scale,
 }
 
 /// A rectangle in logical pixels, relative to the top-left corner of its monitor.
@@ -225,6 +226,9 @@ pub enum Event {
     SettingsLoaded(LoadedSettings),
     /// The screen got locked: the Overlay hides, and the keys held or toggled on are forgotten.
     ScreenLocked,
+    /// The platform can no longer tell when the keys held go up: they are
+    /// forgotten. An Overlay toggled on stays.
+    PeekKeysLost,
 }
 
 /// What the core wants on screen.
@@ -233,8 +237,8 @@ pub struct Frame {
     pub monitor: MonitorId,
     /// Where the buffer goes, in logical pixels.
     pub rect: Rect,
-    /// Physical pixels per logical pixel; `image` is `rect` × `scale` in size.
-    pub scale: u32,
+    /// `image` is `rect` × `scale` in size, rounded up.
+    pub scale: Scale,
     pub image: Rc<Image>,
 }
 
@@ -282,7 +286,7 @@ struct Press {
 struct AreaSize {
     width: u32,
     height: u32,
-    scale: u32,
+    scale: Scale,
 }
 
 /// The content laid out and rendered for one placement area.
@@ -359,6 +363,7 @@ impl Core {
             Event::SystemPeekPressed => self.press(PeekKey::System, now),
             Event::SystemPeekReleased => self.release(PeekKey::System, now),
             Event::ScreenLocked => self.forget_keys_and_hide(),
+            Event::PeekKeysLost => self.lose_held_keys(),
             Event::MonitorsChanged(monitors) => {
                 log::debug!("Monitors: {monitors:?}");
                 self.monitors = monitors;
@@ -434,6 +439,18 @@ impl Core {
             self.toggled = Some(key);
         }
         if self.held.is_empty() && self.toggled.is_none() {
+            return self.hide();
+        }
+        self.refresh()
+    }
+
+    /// Forgets the keys held, as if they went up, but never as a tap.
+    fn lose_held_keys(&mut self) -> Option<Command> {
+        if self.held.is_empty() {
+            return None;
+        }
+        self.held.clear();
+        if self.toggled.is_none() {
             return self.hide();
         }
         self.refresh()
@@ -570,7 +587,7 @@ impl Core {
         )?;
         self.placement = Some(placement);
         let area = placement.area;
-        let scale = placement.monitor.scale.max(1);
+        let scale = placement.monitor.scale;
         let size = AreaSize {
             width: area.width,
             height: area.height,
@@ -658,6 +675,10 @@ mod tests {
     use super::*;
 
     fn monitor(id: u32, width: u32, height: u32, scale: u32) -> Monitor {
+        scaled_monitor(id, width, height, Scale::whole(scale))
+    }
+
+    fn scaled_monitor(id: u32, width: u32, height: u32, scale: Scale) -> Monitor {
         Monitor {
             id: MonitorId(id),
             x: 0,
@@ -733,7 +754,7 @@ mod tests {
             "one line, not the whole monitor"
         );
         assert!(x.abs_diff((1920 - width) / 2) <= 1, "centred across");
-        assert_eq!(frame.scale, 1);
+        assert_eq!(frame.scale, Scale::whole(1));
         assert_eq!((frame.image.width, frame.image.height), (width, height));
     }
 
@@ -742,9 +763,23 @@ mod tests {
         let mut core = Core::new(System::Kde);
         core.handle(Event::MonitorsChanged(vec![monitor(1, 1920, 1080, 2)]));
         let frame = shown(core.handle(Event::PeekPressed));
-        assert_eq!(frame.scale, 2);
+        assert_eq!(frame.scale, Scale::whole(2));
         assert_eq!(frame.image.width, frame.rect.width * 2);
         assert_eq!(frame.image.height, frame.rect.height * 2);
+    }
+
+    #[test]
+    fn a_fractional_scale_gets_a_buffer_that_covers_the_rect() {
+        // 150 %, a 1920×1080 screen.
+        let scale = Scale::from_dpi(144);
+        let mut core = Core::new(System::Windows);
+        core.handle(Event::MonitorsChanged(vec![scaled_monitor(
+            1, 1280, 720, scale,
+        )]));
+        let frame = shown(core.handle(Event::PeekPressed));
+        assert_eq!(frame.scale, scale);
+        assert_eq!(frame.image.width, (frame.rect.width * 3).div_ceil(2));
+        assert_eq!(frame.image.height, (frame.rect.height * 3).div_ceil(2));
     }
 
     #[test]
@@ -1869,6 +1904,36 @@ sections:
         shown(core.handle(Event::PeekPressed));
         assert_eq!(core.handle(Event::ScreenLocked), Some(Command::Hide));
         assert_eq!(core.handle(Event::PeekReleased), None);
+    }
+
+    #[test]
+    fn losing_the_keys_hides_a_held_overlay_and_forgets_the_key() {
+        let mut core = core_with_monitor();
+        shown(core.handle(Event::PeekPressed));
+        assert_eq!(core.handle(Event::PeekKeysLost), Some(Command::Hide));
+        assert_eq!(core.handle(Event::PeekKeysLost), None);
+        shown(core.handle(Event::PeekPressed));
+    }
+
+    #[test]
+    fn losing_the_keys_soon_after_the_press_is_not_a_tap() {
+        let (mut core, start) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, start));
+        assert_eq!(
+            core.handle_at(Event::PeekKeysLost, start + ms(100)),
+            Some(Command::Hide)
+        );
+    }
+
+    #[test]
+    fn losing_the_keys_leaves_the_overlay_toggled_on() {
+        let (mut core, start) = toggling_core();
+        shown(core.handle_at(Event::PeekPressed, start));
+        assert_eq!(core.handle_at(Event::PeekReleased, start + ms(100)), None);
+        assert_eq!(core.handle(Event::PeekKeysLost), None);
+        // The next press toggles it off, so it was still on.
+        assert_eq!(core.handle(Event::PeekPressed), None);
+        assert_eq!(core.handle(Event::PeekReleased), Some(Command::Hide));
     }
 
     #[test]

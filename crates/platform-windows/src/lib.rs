@@ -5,13 +5,15 @@
 //! The hook has a thread of its own, everything else runs on the thread that
 //! calls [`run`]. Both sleep in a message loop, without polling.
 //!
-//! What does not touch the system, [`keys`] and [`log_file`], compiles on any
-//! system, so that its tests run on Linux.
+//! What does not touch the system, [`keys`], [`log_file`] and [`screen`],
+//! compiles on any system, so that its tests run on Linux.
 
 #[cfg(windows)]
 mod active_window;
 #[cfg(windows)]
 mod aumid;
+#[cfg(windows)]
+mod config_watch;
 #[cfg(windows)]
 mod console;
 #[cfg(windows)]
@@ -22,6 +24,9 @@ pub mod keys;
 pub mod log_file;
 #[cfg(windows)]
 mod monitors;
+pub mod screen;
+#[cfg(windows)]
+mod session;
 #[cfg(windows)]
 mod window;
 
