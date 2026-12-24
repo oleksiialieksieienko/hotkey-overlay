@@ -19,7 +19,7 @@ Blocked by: 30
 
 ## Comments
 
-- Код готовий і перевірений у VM (24.12.2026), крім PWA: у VM немає Chrome і жодної встановленої PWA. Правила зіставлення, App id і «немає App» перевіряють unit-тести ядра.
+- Код готовий і перевірений у VM (24.12.2026), крім PWA в Chrome. Правила зіставлення, App id і «немає App» перевіряють unit-тести ядра.
 - Клас вікна входить у ключі App (`AppKeys::Windows`), але Cheat sheet його не бачить: він лише відрізняє робочий стіл і taskbar від Провідника.
 - Заголовок і рух відстежуються лише для процесу активного вікна: глобальний hook будив би програму на кожен рух миші. Активне вікно перечитується ще й на кожне натискання, бо UWP-застосунок отримує внутрішнє вікно вже після того, як став активним.
 - Для UWP `exe` — це процес самого застосунку, а `ApplicationFrameHost.exe` лишається, коли внутрішнього вікна немає.
@@ -34,6 +34,7 @@ Blocked by: 30
 | Notepad | `Notepad.exe` | `Microsoft.WindowsNotepad_8wekyb3d8bbwe!App` | `Notepad` |
 | Windows Terminal | `WindowsTerminal.exe` | `Microsoft.WindowsTerminal_8wekyb3d8bbwe!App` | `CASCADIA_HOSTING_WINDOW_CLASS` |
 | Edge | `msedge.exe` | `MSEdge` | `Chrome_WidgetWin_1` |
+| PWA в Edge (squoosh.app) | `msedge.exe` | `squoosh.app-A43AE89D_70njpbgqvkpmr!App` | `Chrome_WidgetWin_1` |
 | Провідник | `explorer.exe` | — | `CabinetWClass` |
 | Calculator (UWP) | `CalculatorApp.exe`, під час запуску `ApplicationFrameHost.exe` | `Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` | `ApplicationFrameWindow` |
 | Робочий стіл | `explorer.exe` | — | `Progman` |
@@ -47,4 +48,6 @@ Blocked by: 30
 - Заголовок Edge містить невидимий U+200B: `Microsoft\u{200b} Edge`. Рядок `title` зі словами «Microsoft Edge» не збіжиться.
 - `explorer.exe` на мить стає активним з класами `Static`, `ForegroundStaging`, `XamlExplorerHostIslandWindow` (Snap Assist). У Task View (Win+Tab) Overlay на другому моніторі не видно. Це не змінювалося.
 
-**Лишилося перевірити**: AUMID PWA в Chrome і Edge (схема `MSEdge._crx_…`).
+- Edge реєструє PWA як пакетний застосунок, тож схеми `MSEdge._crx_…` немає. AUMID збігається з AppID у `Get-StartApps`. Діалоги Edge («Install app», «App installed») AUMID не мають.
+
+**Лишилося перевірити**: AUMID PWA в Chrome. Інсталятор Chrome завантажено у VM (`%TEMP%\cr\c.exe`), він просить права адміна (UAC).
