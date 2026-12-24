@@ -32,10 +32,11 @@ jobs:
           Invoke-ScriptAnalyzer -Path install.ps1 -Settings @{ Rules = $rules } -EnableExit
 
   # The Windows code is compiled only here: the other jobs build for Linux.
-  # Not on Ubuntu 22.04: its MinGW linker (binutils 2.38) relocates the offsets
-  # of thread-local variables, and with Rust 1.101 the program crashes at start.
+  # Not on an older Ubuntu: a MinGW linker before binutils 2.44 relocates the
+  # offsets of thread-local variables, and with Rust 1.101 the program crashes at
+  # start (https://github.com/cross-rs/cross/issues/1827).
   windows:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy --target x86_64-pc-windows-gnu && rustup default stable
