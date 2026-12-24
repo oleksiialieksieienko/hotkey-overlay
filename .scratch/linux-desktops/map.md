@@ -16,20 +16,20 @@ Labels: wayfinder:map
   - Версії: Linux Mint 22.x (Cinnamon 6.x) і Linux Mint 27 (Cinnamon 6.8). На X11 перевіряємо наявність потрібних можливостей, а не номер версії, тож інші системи не блокуємо.
   - Клавіші за замовчуванням поки не змінюємо: Peek key = ScrollLock, System peek key = Pause.
   - Порядок щодо Windows (тікети 31–35 попередньої мапи) вирішується, коли специфікація перетворюється на тікети; найімовірніше, Cinnamon іде після Windows.
-- Факти про ноутбук користувача (2026-12-24): HP Spectre x360 13, вбудована клавіатура, один екран 1920×1080; Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3, X11, X.Org 21.1.11 (є XInput, XKB, SHAPE, XFIXES, Composite, RandR), xdg-desktop-portal 1.20.0 без GlobalShortcuts, glibc 2.39; масштаб 1, розмір тексту 1,3. Rust ще не встановлено: `sudo apt install rustup shellcheck`, потім `rustup default stable`.
+- Факти про ноутбук користувача (2026-12-24): HP Spectre x360 13, вбудована клавіатура, один екран 1920×1080; Linux Mint 22.3, Cinnamon 6.6.9, Muffin 6.6.3, X11, X.Org 21.1.12 (сервер повідомляє 21.1.11; є XInput, XKB, SHAPE, XFIXES, Composite, RandR), xdg-desktop-portal 1.20.0 без GlobalShortcuts, glibc 2.39; масштаб 1, розмір тексту 1,3. Rust ще не встановлено: `sudo apt install rustup shellcheck`, потім `rustup default stable`.
 - Факти про попит (2026-12-24): GamingOnLinux — KDE 61 %, GNOME 16 %, Cinnamon 7 %, лише віконний менеджер 6,5 %, Xfce 4 %, MATE 1 %; Wayland 81 %, X11 19 %. Серед X11 перші Cinnamon (34 %) і Xfce (21 %). Debian popcon: GNOME 61 тис., KDE 31 тис., Xfce 18 тис., Cinnamon 6 тис., MATE 6 тис. Вибірки зміщені до ентузіастів. Програми для Linux, що показує сполучення, поки утримуєш клавішу, не знайдено.
 
 ## Decisions so far
 
 <!-- one line per resolved ticket: [title](issues/NN-slug.md): gist -->
 
+- [X11: як відстежити утримання глобальної клавіші й не віддати її App?](issues/01-x11-hold-key.md): пасивний grab XInput2 через `x11rb`. Щоб інші клавіші доходили до App під час утримання, потрібен обхід, який має перевірити прототип. Pause на вбудованій клавіатурі, найімовірніше, не можна утримати. Grab треба обмежити в часі, щоб не завадити блокуванню екрана.
 - [X11: як показати прозорий, «прохідний» для миші текст поверх усього без фокусу?](issues/03-x11-overlay-surface.md): одне ARGB-вікно `override_redirect` типу `NOTIFICATION` з порожнім input region, буфер через `PutImage`. Без композитора — обрізання за формою тексту. На Xfce поверх повноекранних mpv та ігор Overlay, імовірно, не видно. Сигнал блокування на Cinnamon — `org.cinnamon.ScreenSaver`. Наживо ще не перевірено.
 
 ## Not yet specified
 
 - Зміст System cheat sheet для Cinnamon: залежить від того, як формат розрізнятиме десктопи, і чи потрібні окремі файли для Xfce та MATE.
 - Пам'ять на 4K з дробовим масштабом: буфер ~85 МБ майже вичерпує бюджет 100 МБ. Чи треба щось міняти, стане видно після вимірювань у прототипі. Самих правил розміщення досить.
-- Як пояснити користувачеві ScrollLock і Pause на клавіатурі, де їх немає: залежить від того, де на X11 задаються клавіші.
 
 ## Out of scope
 
