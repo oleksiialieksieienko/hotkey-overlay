@@ -10,11 +10,10 @@ use std::process::{Command, Stdio};
 
 use hotkey_overlay_core::write_starter_files;
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
+use windows_sys::Win32::System::Console::GetStdHandle;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
+use crate::console::STD_HANDLES;
 use crate::files::{self, Removal};
 use crate::instance::{self, Instance};
 use crate::log_file::LOG;
@@ -107,7 +106,7 @@ fn installed_binary() -> Result<PathBuf, Error> {
 fn background(program: &Path) -> Command {
     // Windows would pass them on all the same, and whoever reads the output of
     // this program through a pipe would wait for the other one to end.
-    for handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+    for handle in STD_HANDLES {
         unsafe { SetHandleInformation(GetStdHandle(handle), HANDLE_FLAG_INHERIT, 0) };
     }
     let mut command = Command::new(program);
