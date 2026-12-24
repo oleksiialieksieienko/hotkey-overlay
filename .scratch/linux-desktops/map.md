@@ -26,6 +26,7 @@ Labels: wayfinder:map
 - [X11: як відстежити утримання глобальної клавіші й не віддати її App?](issues/01-x11-hold-key.md): пасивний grab XInput2 через `x11rb`. Щоб інші клавіші доходили до App під час утримання, потрібен обхід, який має перевірити прототип. Pause на вбудованій клавіатурі, найімовірніше, не можна утримати. Grab треба обмежити в часі, щоб не завадити блокуванню екрана.
 - [X11: як дізнатися активний App і його ідентифікатор?](issues/02-x11-active-app.md): `_NET_ACTIVE_WINDOW` подіями; App id = `desktop_file · wm_class · title`, де `desktop_file` обчислюється. Блоки `match.kde` підходять, якщо порівнювати їх з `desktop_file`, class та instance. «Немає App» визначає тип вікна.
 - [X11: як показати прозорий, «прохідний» для миші текст поверх усього без фокусу?](issues/03-x11-overlay-surface.md): одне ARGB-вікно `override_redirect` типу `NOTIFICATION` з порожнім input region, буфер через `PutImage`. Без композитора — обрізання за формою тексту. На Xfce поверх повноекранних mpv та ігор Overlay, імовірно, не видно. Сигнал блокування на Cinnamon — `org.cinnamon.ScreenSaver`. Наживо ще не перевірено.
+- [Чим відрізняються Linux-десктопи, їхні версії та дистрибутиви для Hotkey Overlay?](issues/04-desktop-matrix.md): X11-десктопам досить одного бекенда; на Wayland спільна лише архітектура з чотирма змінними джерелами. Після X11 найдешевший Hyprland, потім niri; GNOME має найбільшу аудиторію, але потребує розширення й іншого способу показу. X11 на Mint житиме щонайменше до 2031.
 
 ## Not yet specified
 
@@ -35,7 +36,7 @@ Labels: wayfinder:map
 ## Out of scope
 
 - Реалізація X11-бекенда: вже після пункту призначення.
-- Wayland-сесія Cinnamon: порталу GlobalShortcuts там немає ([запит відкритий](https://github.com/linuxmint/xdg-desktop-portal-xapp/issues/26)). Повернутися, коли він з'явиться.
+- Wayland-сесія Cinnamon: там немає порталу GlobalShortcuts ([запит відкритий](https://github.com/linuxmint/xdg-desktop-portal-xapp/issues/26)), а Muffin 6.8 не повідомляє про відпускання клавіші. Повернутися, коли з'явиться і те, й інше.
 - Реалізація для GNOME, Hyprland, Sway, niri, COSMIC на Wayland: лише порівняння в специфікації, кожна — окрема мапа пізніше.
 - KDE Plasma на X11 і версії до 6.8.
 - Пакети (deb, Flatpak, AUR).
