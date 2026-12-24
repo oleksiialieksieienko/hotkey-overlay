@@ -17,7 +17,7 @@ use crate::window::{
     ACTIVE_WINDOW_CHANGED, CONFIG_CHANGED, DESKTOP_SWITCHED, KEY_EVENT, MONITORS_CHANGED,
     OverlayWindow, SCREEN_LOCKED,
 };
-use crate::{Error, config_watch, hook, last_error, session};
+use crate::{Error, config_watch, hook, instance, last_error, session};
 
 /// The timer of the Overlay window that waits for the configuration folder to
 /// stay unchanged.
@@ -42,10 +42,15 @@ struct State {
     screens: Vec<Screen>,
 }
 
-/// Runs until the Overlay window is closed or a fatal error. `core` has already
+/// Runs in place of the instance that was running, until the Overlay window is
+/// closed, also by another instance, or a fatal error. `core` has already
 /// been fed the Settings and the Cheat sheets of `config`, which are read again
 /// when they change; `keys` are the ones of these Settings.
 pub fn run(core: Core, config: ConfigFolder, keys: WindowsKeys) -> Result<(), Error> {
+    let instance = instance::take_over()?;
+    if instance.replaced {
+        log::info!("Replaced the instance that was running");
+    }
     let window = OverlayWindow::new()?;
     let mut state = State {
         core,

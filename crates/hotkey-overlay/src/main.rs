@@ -232,7 +232,20 @@ fn command(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn command(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use hotkey_overlay_platform_windows as windows;
+    match command {
+        Command::Install => windows::install()?,
+        Command::Uninstall => windows::uninstall()?,
+        Command::Quit => windows::quit()?,
+        Command::Check => return check(),
+        Command::Apps { .. } => return Err("This command is not supported on Windows yet".into()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn command(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
     match command {
         Command::Check => check(),

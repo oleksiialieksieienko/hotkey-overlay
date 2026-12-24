@@ -4,7 +4,8 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 
-const LOG: &str = "log.txt";
+/// The name of the log of the latest run.
+pub const LOG: &str = "log.txt";
 const OLD_LOG: &str = "log.old.txt";
 
 /// The log does not grow past this many bytes.
