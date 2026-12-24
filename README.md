@@ -97,7 +97,7 @@ The terminal may show its prompt before the output; that is normal. `install` re
 
 ### If Windows blocks the program
 
-The file is not signed, and it listens to the keyboard to notice the Peek key. Microsoft Defender has taken a build of it for a trojan (`Trojan:Win32/Bearfoos.B!ml`, a guess of its machine learning) and removed the installed copy. The script does not work around this. If that happens to a file that you built yourself, you can allow it in Windows Security → Virus & threat protection → Protection history, and run `install` again.
+The file is not signed, and it listens to the keyboard to notice the Peek key. Microsoft Defender has taken a build of it for a trojan (`Trojan:Win32/Bearfoos.B!ml`, a guess of its machine learning) and removed the installed copy. The script does not work around this. Later builds were not blocked. If it happens to you, see what was blocked in Windows Security → Virus & threat protection → Protection history, and please [open an issue](https://github.com/oleksiialieksieienko/hotkey-overlay/issues) with the version.
 
 ### If it does not start when you sign in
 
