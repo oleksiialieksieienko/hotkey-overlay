@@ -24,6 +24,7 @@ Labels: wayfinder:map
 <!-- one line per resolved ticket: [title](issues/NN-slug.md): gist -->
 
 - [X11: як відстежити утримання глобальної клавіші й не віддати її App?](issues/01-x11-hold-key.md): пасивний grab XInput2 через `x11rb`. Щоб інші клавіші доходили до App під час утримання, потрібен обхід, який має перевірити прототип. Pause на вбудованій клавіатурі, найімовірніше, не можна утримати. Grab треба обмежити в часі, щоб не завадити блокуванню екрана.
+- [X11: як дізнатися активний App і його ідентифікатор?](issues/02-x11-active-app.md): `_NET_ACTIVE_WINDOW` подіями; App id = `desktop_file · wm_class · title`, де `desktop_file` обчислюється. Блоки `match.kde` підходять, якщо порівнювати їх з `desktop_file`, class та instance. «Немає App» визначає тип вікна.
 - [X11: як показати прозорий, «прохідний» для миші текст поверх усього без фокусу?](issues/03-x11-overlay-surface.md): одне ARGB-вікно `override_redirect` типу `NOTIFICATION` з порожнім input region, буфер через `PutImage`. Без композитора — обрізання за формою тексту. На Xfce поверх повноекранних mpv та ігор Overlay, імовірно, не видно. Сигнал блокування на Cinnamon — `org.cinnamon.ScreenSaver`. Наживо ще не перевірено.
 
 ## Not yet specified
