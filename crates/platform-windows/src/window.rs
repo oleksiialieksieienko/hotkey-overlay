@@ -18,6 +18,8 @@ use crate::{Error, last_error};
 pub const MONITORS_CHANGED: u32 = WM_APP;
 /// Posted to the window when the hook has put an event in its channel.
 pub const KEY_EVENT: u32 = WM_APP + 1;
+/// Posted to the window when the active window may have changed.
+pub const ACTIVE_WINDOW_CHANGED: u32 = WM_APP + 2;
 
 /// The window of the Overlay.
 pub struct OverlayWindow {

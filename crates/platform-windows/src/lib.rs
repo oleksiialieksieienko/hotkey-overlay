@@ -1,5 +1,6 @@
-//! Windows 11 backend: turns key presses from a keyboard hook and the list of
-//! monitors into core events, and shows the core's buffer in a layered window.
+//! Windows 11 backend: turns key presses from a keyboard hook, the active
+//! window and the list of monitors into core events, and shows the core's
+//! buffer in a layered window.
 //!
 //! The hook has a thread of its own, everything else runs on the thread that
 //! calls [`run`]. Both sleep in a message loop, without polling.
@@ -7,6 +8,10 @@
 //! What does not touch the system, [`keys`] and [`log_file`], compiles on any
 //! system, so that its tests run on Linux.
 
+#[cfg(windows)]
+mod active_window;
+#[cfg(windows)]
+mod aumid;
 #[cfg(windows)]
 mod console;
 #[cfg(windows)]

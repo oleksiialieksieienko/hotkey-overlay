@@ -3,7 +3,7 @@
 
 use std::ptr;
 
-use hotkey_overlay_core::{Monitor, MonitorId};
+use hotkey_overlay_core::{Monitor, MonitorId, WindowGeometry};
 use windows_sys::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
@@ -25,6 +25,33 @@ impl Screen {
         POINT {
             x: self.origin.0 + (x * self.monitor.scale) as i32,
             y: self.origin.1 + (y * self.monitor.scale) as i32,
+        }
+    }
+
+    /// Where the window with the edges `rect`, in physical pixels, is.
+    pub fn window_geometry(&self, rect: RECT, zoomed: bool) -> WindowGeometry {
+        let Monitor {
+            id,
+            x,
+            y,
+            width,
+            height,
+            scale,
+        } = self.monitor;
+        let logical = |physical: i32| physical / scale as i32;
+        let (left, top) = (rect.left - self.origin.0, rect.top - self.origin.1);
+        let (right, bottom) = (rect.right - self.origin.0, rect.bottom - self.origin.1);
+        let full_screen = left <= 0
+            && top <= 0
+            && logical(right) >= width as i32
+            && logical(bottom) >= height as i32;
+        WindowGeometry {
+            monitor: Some(id),
+            x: x + logical(left),
+            y: y + logical(top),
+            width: logical(right - left).max(0) as u32,
+            height: logical(bottom - top).max(0) as u32,
+            maximized: zoomed || full_screen,
         }
     }
 }
@@ -56,6 +83,11 @@ unsafe extern "system" fn collect(
     1
 }
 
+/// How the core knows the monitor `handle`. Windows keeps handles within 32 bits.
+pub fn id(handle: HMONITOR) -> MonitorId {
+    MonitorId(handle as usize as u32)
+}
+
 /// The monitor `handle` and whether it is the primary one; `None` if it is gone.
 fn screen(handle: HMONITOR) -> Option<(bool, Screen)> {
     let mut info = MONITORINFO {
@@ -76,8 +108,7 @@ fn screen(handle: HMONITOR) -> Option<(bool, Screen)> {
         bottom,
     } = info.rcMonitor;
     let monitor = Monitor {
-        // Windows keeps handles within 32 bits.
-        id: MonitorId(handle as usize as u32),
+        id: id(handle),
         x: left / scale as i32,
         y: top / scale as i32,
         width: (right - left).max(0) as u32 / scale,

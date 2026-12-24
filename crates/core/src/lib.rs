@@ -89,7 +89,32 @@ pub enum AppKeys {
         desktop_file: String,
         resource_class: String,
     },
+    /// Windows: the file name of the executable and the AppUserModelID, empty
+    /// if there is none.
+    Windows {
+        exe: String,
+        aumid: String,
+        /// The class of the window. Cheat sheets do not match it: it only tells
+        /// the desktop and the taskbar from File Explorer, all `explorer.exe`.
+        window_class: String,
+    },
 }
+
+/// Windows programs that are nothing but parts of the shell: Start, search and
+/// the notification centre.
+const WINDOWS_SHELL_EXES: [&str; 3] = [
+    "StartMenuExperienceHost.exe",
+    "SearchHost.exe",
+    "ShellExperienceHost.exe",
+];
+
+/// Classes of the `explorer.exe` windows that are the desktop and the taskbars.
+const EXPLORER_SHELL_CLASSES: [&str; 4] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+];
 
 /// Where the active window is, in logical pixels of the global desktop space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,11 +142,27 @@ impl AppKeys {
     pub fn system(&self) -> System {
         match self {
             AppKeys::Kde { .. } => System::Kde,
+            AppKeys::Windows { .. } => System::Windows,
+        }
+    }
+
+    /// The keys a Cheat sheet matches, each with its name there.
+    pub fn fields(&self) -> [(&'static str, &str); 2] {
+        match self {
+            AppKeys::Kde {
+                desktop_file,
+                resource_class,
+            } => [
+                ("desktop_file", desktop_file),
+                ("resource_class", resource_class),
+            ],
+            AppKeys::Windows { exe, aumid, .. } => [("exe", exe), ("aumid", aumid)],
         }
     }
 
     /// Whether these are the keys of the shell of the operating system, which is
-    /// not an App. On KDE this is `plasmashell`, the desktop and the panels.
+    /// not an App. On KDE this is `plasmashell`, the desktop and the panels; on
+    /// Windows the desktop, the taskbar, Start, search and the notification centre.
     pub fn is_shell(&self) -> bool {
         match self {
             AppKeys::Kde {
@@ -130,6 +171,15 @@ impl AppKeys {
             } => {
                 desktop_file.eq_ignore_ascii_case("org.kde.plasmashell")
                     || resource_class.eq_ignore_ascii_case("plasmashell")
+            }
+            AppKeys::Windows {
+                exe, window_class, ..
+            } => {
+                let is_one_of =
+                    |value: &str, list: &[&str]| list.iter().any(|x| x.eq_ignore_ascii_case(value));
+                is_one_of(exe, &WINDOWS_SHELL_EXES)
+                    || exe.eq_ignore_ascii_case("explorer.exe")
+                        && is_one_of(window_class, &EXPLORER_SHELL_CLASSES)
             }
         }
     }
@@ -142,7 +192,8 @@ impl ActiveWindow {
         self.keys.is_shell()
     }
 
-    /// The App id as the Overlay shows it: `desktop_file · resource_class · title` on KDE.
+    /// The App id as the Overlay shows it: `desktop_file · resource_class · title`
+    /// on KDE, `exe · AUMID · title` on Windows.
     pub fn app_id(&self) -> String {
         let field = |s: &str| {
             if s.is_empty() {
@@ -151,17 +202,8 @@ impl ActiveWindow {
                 s.to_owned()
             }
         };
-        let fields = match &self.keys {
-            AppKeys::Kde {
-                desktop_file,
-                resource_class,
-            } => [
-                field(desktop_file),
-                field(resource_class),
-                field(&self.title),
-            ],
-        };
-        fields.join(" · ")
+        let [(_, first), (_, second)] = self.keys.fields();
+        [first, second, &self.title].map(field).join(" · ")
     }
 }
 
@@ -1269,6 +1311,105 @@ sections:
         let mut core = core_with(&[("kde.yaml", KDE_SYSTEM)], konsole("~ : bash"));
         core.handle(Event::AppChanged(None));
         assert_eq!(showing(&mut core, Event::PeekPressed), KDE_SYSTEM_TEXT);
+    }
+
+    const WINDOWS_SYSTEM: &str = "format: 1
+name: Windows 11
+system: windows
+sections:
+  - name: Windows
+    shortcuts:
+      - {keys: Win+Up, title: Maximize}
+";
+
+    const WINDOWS_SYSTEM_TEXT: &str = "Windows 11\n\nWindows\n  Win+Up — Maximize";
+
+    fn windows_window(exe: &str, aumid: &str, class: &str, title: &str) -> ActiveWindow {
+        let mut window = konsole(title);
+        window.keys = AppKeys::Windows {
+            exe: exe.into(),
+            aumid: aumid.into(),
+            window_class: class.into(),
+        };
+        window
+    }
+
+    /// What the Peek key shows on Windows over `window`, with `files` and the
+    /// System cheat sheet for Windows.
+    fn peek_on_windows(files: &[(&str, &str)], window: ActiveWindow) -> String {
+        let mut core = Core::new(System::Windows);
+        core.handle(Event::MonitorsChanged(vec![monitor(7, 1920, 1080, 1)]));
+        let files = [files, &[("windows.yaml", WINDOWS_SYSTEM)]].concat();
+        core.handle(Event::CheatSheetsLoaded(library(&files)));
+        core.handle(Event::AppChanged(Some(window)));
+        showing(&mut core, Event::PeekPressed)
+    }
+
+    #[test]
+    fn on_windows_the_exe_matches_ignoring_case() {
+        assert_eq!(
+            peek_on_windows(
+                &[("code.yaml", VS_CODE)],
+                windows_window("code.EXE", "", "Chrome_WidgetWin_1", "main.rs")
+            ),
+            "Visual Studio Code\n\nGeneral\n  Ctrl+Shift+P — Command palette\n  Win+Alt+X — Windows only\n\nEditing\n  Shift+Alt+F — Format document"
+        );
+    }
+
+    #[test]
+    fn on_windows_the_aumid_matches_ignoring_case_and_title_narrows_it() {
+        let sheet = |name: &str, title: &str| {
+            format!(
+                "format: 1\nname: {name}\nmatch:\n  windows:\n    aumid: [Chrome._crx_abc]\n{title}sections:\n  - name: S\n    shortcuts:\n      - {{keys: A, title: B}}\n"
+            )
+        };
+        let (any, inbox) = (sheet("Any", ""), sheet("Inbox", "    title: [inbox]\n"));
+        let files = [("a.yaml", any.as_str()), ("b.yaml", inbox.as_str())];
+        let peek = |title| {
+            peek_on_windows(
+                &files,
+                windows_window("chrome.exe", "chrome._CRX_abc", "Chrome_WidgetWin_1", title),
+            )
+        };
+        assert_eq!(peek("News"), "Any\n\nS\n  A — B");
+        assert_eq!(peek("Inbox (3)"), "Inbox\n\nS\n  A — B");
+    }
+
+    #[test]
+    fn on_windows_the_app_id_is_the_exe_the_aumid_and_the_title() {
+        assert_eq!(
+            peek_on_windows(
+                &[],
+                windows_window("notepad.exe", "", "Notepad", "Untitled")
+            ),
+            format!("No cheat sheet for notepad.exe · — · Untitled\n\n{WINDOWS_SYSTEM_TEXT}")
+        );
+    }
+
+    #[test]
+    fn the_windows_shell_is_not_an_app_but_file_explorer_is() {
+        for (exe, class) in [
+            ("explorer.exe", "Progman"),
+            ("explorer.exe", "WorkerW"),
+            ("Explorer.EXE", "Shell_TrayWnd"),
+            ("explorer.exe", "Shell_SecondaryTrayWnd"),
+            ("StartMenuExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+            ("SearchHost.exe", "Windows.UI.Core.CoreWindow"),
+            ("ShellExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+        ] {
+            assert_eq!(
+                peek_on_windows(&[], windows_window(exe, "", class, "x")),
+                WINDOWS_SYSTEM_TEXT,
+                "{exe} {class}"
+            );
+        }
+        assert_eq!(
+            peek_on_windows(
+                &[],
+                windows_window("explorer.exe", "", "CabinetWClass", "Downloads")
+            ),
+            format!("No cheat sheet for explorer.exe · — · Downloads\n\n{WINDOWS_SYSTEM_TEXT}")
+        );
     }
 
     #[test]
