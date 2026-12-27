@@ -125,7 +125,7 @@ The program is not in `PATH`. In Command Prompt:
 
 You build the program on Linux and copy one file to the Windows computer.
 
-1. On Linux, install a recent stable [Rust](https://rustup.rs) toolchain and the MinGW-w64 compiler (`mingw-w64-gcc` on Arch Linux, `gcc-mingw-w64-x86-64` on Ubuntu). In the folder of this repository:
+1. On Linux, install a recent stable [Rust](https://rustup.rs) toolchain and the MinGW-w64 compiler (`mingw-w64-gcc` on Arch Linux, `gcc-mingw-w64-x86-64` on Ubuntu 26.04 or later). With binutils older than 2.44 the program crashes at start; `x86_64-w64-mingw32-ld --version` shows the version. In the folder of this repository:
 
    ```sh
    rustup target add x86_64-pc-windows-gnu
